@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+.tavernweave/
+AGENTS.md
+NEXT.md
+总设计案.md
+项目实现步骤蓝图.md

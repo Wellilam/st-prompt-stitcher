@@ -1,0 +1,20 @@
+{
+  "display_name": "预设与世界书缝合管理",
+  "loading_order": 55,
+  "dependencies": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Wellilam",
+  "version": "1.0.0",
+  "homePage": "https://github.com/Wellilam/st-prompt-stitcher",
+  "auto_update": true,
+  "minimum_client_version": "1.14.0",
+  "hooks": {
+    "activate": "onActivate",
+    "disable": "onDisable",
+    "clean": "onClean"
+  },
+  "i18n": {
+    "zh-cn": "i18n/zh-cn.json"
+  }
+}

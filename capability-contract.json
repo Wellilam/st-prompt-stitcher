@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "minimum": {
+    "sillytavern": "1.14.0",
+    "tavernHelper": null
+  },
+  "requirements": [
+    {
+      "id": "host-context",
+      "owner": "sillytavern",
+      "symbol": "SillyTavern.getContext",
+      "required": true,
+      "fallback": null
+    },
+    {
+      "id": "extension-settings",
+      "owner": "sillytavern",
+      "symbol": "SillyTavern.getContext.extensionSettings",
+      "required": true,
+      "fallback": null
+    },
+    {
+      "id": "event-source",
+      "owner": "sillytavern",
+      "symbol": "SillyTavern.getContext.eventSource",
+      "required": true,
+      "fallback": null
+    },
+    {
+      "id": "preset-manager",
+      "owner": "sillytavern",
+      "symbol": "SillyTavern.getContext.getPresetManager",
+      "required": false,
+      "fallback": "Fallback to /api/presets/save and exported JSON download when PresetManager is unavailable."
+    },
+    {
+      "id": "worldinfo-api",
+      "owner": "sillytavern",
+      "symbol": "fetch:/api/worldinfo/get",
+      "required": false,
+      "fallback": "Fallback to local JSON parsing and file export when host World Info API is unavailable."
+    },
+    {
+      "id": "slash-command-parser",
+      "owner": "sillytavern",
+      "symbol": "SillyTavern.getContext.SlashCommandParser",
+      "required": false,
+      "fallback": "Skip registering /stitcher slash command and use topbar, wand menu, or settings panel entry."
+    }
+  ]
+}
