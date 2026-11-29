@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.2.1';
+const CURRENT_EXT_VERSION = '1.2.2';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -2777,17 +2777,22 @@ function getCurrentTargetSummary() {
   };
 }
 
-function renderPickerTriggerHtml(side) {
+function renderPickerTriggerHtml(side, { compactMobile = false } = {}) {
   const isSource = side === 'source';
   const info = isSource ? getCurrentSourceSummary() : getCurrentTargetSummary();
   const isOpen = state.pickerOpenFor === side;
+  const tagText = compactMobile
+    ? isSource
+      ? '从A'
+      : '进B'
+    : info.kindBadge;
   return `
     <button type="button"
             class="st-ps-picker-trigger ${isOpen ? 'is-open' : ''}"
             data-action="toggle-resource-picker"
             data-side="${side}"
-            title="${isSource ? '点击搜索或按分类筛选来源 A（预设 / 世界书 / 本地文件）' : '点击搜索或按分类筛选目标 B（预设 / 世界书）'}">
-      <span class="st-ps-trig-kind ${isSource ? '' : 'is-target'}">${escapeHtml(info.kindBadge)}</span>
+            title="${escapeAttr(`[${info.kindBadge}] ${info.name}（点击搜索或切换）`)}">
+      <span class="st-ps-trig-kind ${isSource ? '' : 'is-target'}">${escapeHtml(tagText)}</span>
       <span class="st-ps-trig-name">${escapeHtml(info.name)}</span>
       <i class="fa-solid ${isOpen ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
     </button>
@@ -2903,7 +2908,10 @@ function renderResourcePickerPopoverHtml() {
           <span class="st-ps-picker-title">
             ${isSource ? '选择来源 A（要拆哪个预设或世界书）' : '选择目标 B（要缝进哪个预设或世界书）'}
           </span>
-          <button type="button" class="st-ps-link-btn" data-action="close-resource-picker">关闭</button>
+          <div style="display:inline-flex;align-items:center;gap:10px;">
+            <button type="button" class="st-ps-link-btn" data-action="refresh-host-lists" title="重新读取酒馆预设与世界书列表">刷新列表</button>
+            <button type="button" class="st-ps-link-btn" data-action="close-resource-picker">关闭</button>
+          </div>
         </div>
 
         <div class="st-ps-picker-toolbar">
@@ -3756,18 +3764,13 @@ function renderWorkbenchModal() {
           </div>
 
           <div class="st-ps-mobile-pair-bar">
-            <span class="st-ps-pair-tag">从A</span>
-            ${renderPickerTriggerHtml('source')}
+            ${renderPickerTriggerHtml('source', { compactMobile: true })}
             <span class="st-ps-pair-arrow">→</span>
-            <span class="st-ps-pair-tag is-target">进B</span>
-            ${renderPickerTriggerHtml('target')}
-            <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-pair-file-btn" data-action="open-external-json" data-expect="${usingPresetSrc ? 'preset' : 'worldbook'}" title="打开本地 JSON / 角色卡">
-              <i class="fa-solid fa-folder-open"></i>
-            </button>
+            ${renderPickerTriggerHtml('target', { compactMobile: true })}
           </div>
 
           <div class="st-ps-header-right">
-            <button type="button" class="menu_button interactable st-ps-head-icon" data-action="refresh-host-lists" title="重新加载列表">
+            <button type="button" class="menu_button interactable st-ps-head-icon st-ps-desktop-only-inline" data-action="refresh-host-lists" title="重新加载列表">
               <i class="fa-solid fa-rotate"></i>
             </button>
             <button type="button" class="menu_button interactable st-ps-head-icon" data-action="close-workbench" title="关闭">

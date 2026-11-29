@@ -5,7 +5,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "Wellilam",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "homePage": "https://github.com/Wellilam/st-prompt-stitcher",
   "auto_update": true,
   "minimum_client_version": "1.14.0",
