@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.1.1';
+const CURRENT_EXT_VERSION = '1.1.2';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -2630,11 +2630,8 @@ function formatShortTime(isoStr) {
  * 干净原生酒馆风格 UI 渲染层（去 Emoji、全高左右条目对照、任意条目前后插入线）
  * ========================================================================== */
 
-function renderPresetSourcePaneHtml() {
+function buildUnifiedPresetSourceOptionsHtml() {
   const extPresets = getExternalPresets();
-  const visibleItems = getFilteredPresetSourceItems();
-  const checkedItems = getCheckedPresetModulesInOrder();
-
   const extOptions = extPresets
     .map(
       (f) =>
@@ -2645,15 +2642,68 @@ function renderPresetSourcePaneHtml() {
   const hostOptions = state.hostPresetNames
     .map(
       (n) =>
-        `<option value="host::${escapeAttr(n)}" ${state.presetSourceType === 'host' && n === state.presetSourceKey ? 'selected' : ''}>[酒馆预设] ${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' · 当前' : ''}</option>`
+        `<option value="host::${escapeAttr(n)}" ${state.presetSourceType === 'host' && n === state.presetSourceKey ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' · 当前' : ''}</option>`
     )
     .join('');
 
-  const combinedSourceOptions =
+  return (
     (hostOptions
       ? `<optgroup label="酒馆内已安装预设（可直接互缝）">${hostOptions}</optgroup>`
       : '<option value="">暂无酒馆内预设</option>') +
-    (extOptions ? `<optgroup label="本地打开的 JSON（免导入）">${extOptions}</optgroup>` : '');
+    (extOptions ? `<optgroup label="本地打开的 JSON（免导入）">${extOptions}</optgroup>` : '')
+  );
+}
+
+function buildUnifiedWbSourceOptionsHtml() {
+  const extWbs = getExternalWorldbooks();
+  const extOptions = extWbs
+    .map(
+      (f) =>
+        `<option value="ext::${escapeAttr(f.id)}" ${state.wbSourceType === 'external' && f.id === state.wbSourceKey ? 'selected' : ''}>[本地] ${escapeHtml(f.sourceTitle)}</option>`
+    )
+    .join('');
+
+  const hostOptions = state.hostWorldbookNames
+    .map(
+      (n) =>
+        `<option value="host::${escapeAttr(n)}" ${state.wbSourceType === 'host' && n === state.wbSourceKey ? 'selected' : ''}>${escapeHtml(n)}</option>`
+    )
+    .join('');
+
+  return (
+    (hostOptions
+      ? `<optgroup label="酒馆内已安装世界书（可直接互缝）">${hostOptions}</optgroup>`
+      : '<option value="">暂无酒馆内世界书</option>') +
+    (extOptions ? `<optgroup label="本地打开的 JSON / 角色卡（免导入）">${extOptions}</optgroup>` : '')
+  );
+}
+
+function buildPresetTargetOptionsHtml() {
+  return state.hostPresetNames
+    .map(
+      (n) =>
+        `<option value="${escapeAttr(n)}" ${n === state.presetTargetName ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' [当前]' : ''}</option>`
+    )
+    .join('');
+}
+
+function buildWbTargetOptionsHtml() {
+  const isBlankBase = state.wbTargetName === '__NEW_BLANK__';
+  return [
+    ...state.hostWorldbookNames.map(
+      (n) =>
+        `<option value="${escapeAttr(n)}" ${n === state.wbTargetName ? 'selected' : ''}>${escapeHtml(n)}</option>`
+    ),
+    `<option value="__NEW_BLANK__" ${isBlankBase ? 'selected' : ''}>[+ 新建空白世界书]</option>`,
+  ].join('');
+}
+
+function renderPresetSourcePaneHtml() {
+  const extPresets = getExternalPresets();
+  const visibleItems = getFilteredPresetSourceItems();
+  const checkedItems = getCheckedPresetModulesInOrder();
+  const combinedSourceOptions = buildUnifiedPresetSourceOptionsHtml();
+  const toPresetTarget = isUsingPresetTarget();
 
   const listHtml =
     visibleItems.length === 0
@@ -2706,8 +2756,9 @@ function renderPresetSourcePaneHtml() {
   return `
     <div class="st-ps-pane">
       <div class="st-ps-pane-top">
-        <div class="st-ps-bar-row st-ps-nowrap-row">
-          <select class="text_pole st-ps-select" data-change="unified-preset-source-select" title="选择源预设">
+        <div class="st-ps-bar-row st-ps-nowrap-row st-ps-desktop-only-row">
+          <span class="st-ps-pair-tag">从 A</span>
+          <select class="text_pole st-ps-select" data-change="unified-preset-source-select" title="选择来源预设 A（酒馆内预设或本地 JSON）">
             ${combinedSourceOptions}
           </select>
           <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="preset">
@@ -2717,7 +2768,7 @@ function renderPresetSourcePaneHtml() {
         </div>
 
         <div class="st-ps-bar-row st-ps-nowrap-row">
-          <input type="search" class="text_pole st-ps-search" placeholder="搜索条目…" value="${escapeAttr(state.presetSourceSearch)}" data-input="preset-source-search" />
+          <input type="search" class="text_pole st-ps-search" placeholder="搜索 A 的条目…" value="${escapeAttr(state.presetSourceSearch)}" data-input="preset-source-search" />
           <select class="text_pole st-ps-ed-select" data-change="preset-filter-select" title="筛选条目类型">
             <option value="custom" ${state.presetSourceFilter === 'custom' ? 'selected' : ''}>仅自定义</option>
             <option value="with_builtin" ${state.presetSourceFilter === 'with_builtin' ? 'selected' : ''}>含内置非空</option>
@@ -2725,7 +2776,12 @@ function renderPresetSourcePaneHtml() {
             <option value="all" ${state.presetSourceFilter === 'all' ? 'selected' : ''}>全部条目</option>
           </select>
           <button type="button" class="st-ps-text-act" data-action="select-all-visible-preset">全选</button>
-          ${checkedItems.length > 0 ? `<button type="button" class="st-ps-text-act" data-action="clear-selected-preset">清空(${checkedItems.length})</button>` : ''}
+          ${
+            checkedItems.length > 0
+              ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="${toPresetTarget ? 'stage-preset-into-preset' : 'stage-preset-into-wb'}">放进 B (${checkedItems.length})</button>
+                 <button type="button" class="st-ps-text-act" data-action="clear-selected-preset">清空</button>`
+              : ''
+          }
         </div>
       </div>
 
@@ -2740,34 +2796,17 @@ function renderWorldbookSourcePaneHtml() {
   const extWbs = getExternalWorldbooks();
   const visibleItems = getFilteredWorldbookSourceItems();
   const checkedItems = getCheckedWorldbookEntriesInOrder();
+  const toPresetTarget = isUsingPresetTarget();
 
   const targetData =
-    !isUsingPresetTarget() && state.wbDraft
+    !toPresetTarget && state.wbDraft
       ? state.wbDraft.data
       : { entries: {} };
-  const collisionInfo = !isUsingPresetTarget()
+  const collisionInfo = !toPresetTarget
     ? analyzeWorldbookCollisions(visibleItems, targetData)
     : { byUid: new Map() };
 
-  const extOptions = extWbs
-    .map(
-      (f) =>
-        `<option value="ext::${escapeAttr(f.id)}" ${state.wbSourceType === 'external' && f.id === state.wbSourceKey ? 'selected' : ''}>[本地] ${escapeHtml(f.sourceTitle)}</option>`
-    )
-    .join('');
-
-  const hostOptions = state.hostWorldbookNames
-    .map(
-      (n) =>
-        `<option value="host::${escapeAttr(n)}" ${state.wbSourceType === 'host' && n === state.wbSourceKey ? 'selected' : ''}>[酒馆世界书] ${escapeHtml(n)}</option>`
-    )
-    .join('');
-
-  const combinedSourceOptions =
-    (hostOptions
-      ? `<optgroup label="酒馆内已安装世界书（可直接互缝）">${hostOptions}</optgroup>`
-      : '<option value="">暂无酒馆内世界书</option>') +
-    (extOptions ? `<optgroup label="本地打开的 JSON / 角色卡（免导入）">${extOptions}</optgroup>` : '');
+  const combinedSourceOptions = buildUnifiedWbSourceOptionsHtml();
 
   const listHtml =
     visibleItems.length === 0
@@ -2823,8 +2862,9 @@ function renderWorldbookSourcePaneHtml() {
   return `
     <div class="st-ps-pane">
       <div class="st-ps-pane-top">
-        <div class="st-ps-bar-row st-ps-nowrap-row">
-          <select class="text_pole st-ps-select" data-change="unified-wb-source-select" title="选择源世界书">
+        <div class="st-ps-bar-row st-ps-nowrap-row st-ps-desktop-only-row">
+          <span class="st-ps-pair-tag">从 A</span>
+          <select class="text_pole st-ps-select" data-change="unified-wb-source-select" title="选择来源世界书 A（酒馆内世界书或本地 JSON）">
             ${combinedSourceOptions}
           </select>
           <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="worldbook">
@@ -2834,7 +2874,7 @@ function renderWorldbookSourcePaneHtml() {
         </div>
 
         <div class="st-ps-bar-row st-ps-nowrap-row">
-          <input type="search" class="text_pole st-ps-search" placeholder="搜索条目标题、触发词…" value="${escapeAttr(state.wbSourceSearch)}" data-input="wb-source-search" />
+          <input type="search" class="text_pole st-ps-search" placeholder="搜索 A 的条目、触发词…" value="${escapeAttr(state.wbSourceSearch)}" data-input="wb-source-search" />
           <select class="text_pole st-ps-ed-select" data-change="wb-filter-select" title="筛选条目">
             <option value="all" ${state.wbSourceFilter === 'all' ? 'selected' : ''}>全部条目</option>
             <option value="constant" ${state.wbSourceFilter === 'constant' ? 'selected' : ''}>常驻蓝灯</option>
@@ -2842,7 +2882,12 @@ function renderWorldbookSourcePaneHtml() {
             <option value="enabled" ${state.wbSourceFilter === 'enabled' ? 'selected' : ''}>仅已启用</option>
           </select>
           <button type="button" class="st-ps-text-act" data-action="select-all-visible-wb">全选</button>
-          ${checkedItems.length > 0 ? `<button type="button" class="st-ps-text-act" data-action="clear-selected-wb">清空(${checkedItems.length})</button>` : ''}
+          ${
+            checkedItems.length > 0
+              ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="${toPresetTarget ? 'stage-wb-into-preset' : 'stage-wb-into-wb'}">放进 B (${checkedItems.length})</button>
+                 <button type="button" class="st-ps-text-act" data-action="clear-selected-wb">清空</button>`
+              : ''
+          }
         </div>
       </div>
 
@@ -3018,9 +3063,11 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
     <div class="st-ps-pane">
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row">
-          <select class="text_pole st-ps-select" data-change="preset-target-select" title="选择目标底板预设">
+          <span class="st-ps-pair-tag is-target st-ps-desktop-only-inline">放进 B</span>
+          <select class="text_pole st-ps-select st-ps-desktop-only-inline" data-change="preset-target-select" title="选择目标底板预设 B">
             ${targetOptions}
           </select>
+          <span class="st-ps-mobile-target-hint">目标 B：<b>${escapeHtml(state.presetTargetName || '未选')}</b></span>
           <button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer" title="按来源批次拆回">
             <i class="fa-solid fa-clock-rotate-left"></i>
             <span>拆回${batches.length ? `(${batches.length})` : ''}</span>
@@ -3092,13 +3139,7 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
     : getCheckedWorldbookEntriesInOrder();
   const pendingLeftCount = pendingLeftItems.length;
 
-  const targetOptions = [
-    `<option value="__NEW_BLANK__" ${isBlankBase ? 'selected' : ''}>[新建空白世界书]</option>`,
-    ...state.hostWorldbookNames.map(
-      (n) =>
-        `<option value="${escapeAttr(n)}" ${n === state.wbTargetName ? 'selected' : ''}>${escapeHtml(n)}</option>`
-    ),
-  ].join('');
+  const targetOptions = buildWbTargetOptionsHtml();
 
   const orderedItems = draft
     ? extractWorldbookInspectItems(draft.data, draft.uidOrder)
@@ -3258,9 +3299,11 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
     <div class="st-ps-pane">
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row">
-          <select class="text_pole st-ps-select" data-change="wb-target-select" title="选择目标世界书">
+          <span class="st-ps-pair-tag is-target st-ps-desktop-only-inline">放进 B</span>
+          <select class="text_pole st-ps-select st-ps-desktop-only-inline" data-change="wb-target-select" title="选择目标世界书 B">
             ${targetOptions}
           </select>
+          <span class="st-ps-mobile-target-hint">目标 B：<b>${escapeHtml(isBlankBase ? '新建空白世界书' : state.wbTargetName)}</b></span>
           ${
             isBlankBase
               ? ''
@@ -3395,6 +3438,15 @@ function renderWorkbenchModal() {
     ? state.presetDraft?.stagedMeta?.size || 0
     : state.wbDraft?.stagedMeta?.size || 0;
 
+  const usingPresetSrc = isUsingPresetSource();
+  const usingPresetTgt = isUsingPresetTarget();
+  const mobileSourceOptionsHtml = usingPresetSrc
+    ? buildUnifiedPresetSourceOptionsHtml()
+    : buildUnifiedWbSourceOptionsHtml();
+  const mobileTargetOptionsHtml = usingPresetTgt
+    ? buildPresetTargetOptionsHtml()
+    : buildWbTargetOptionsHtml();
+
   modal.innerHTML = `
     <div class="st-ps-backdrop" data-action="backdrop-close">
       <div class="st-ps-window" role="dialog" aria-modal="true" aria-label="预设与世界书缝合管理">
@@ -3426,12 +3478,27 @@ function renderWorkbenchModal() {
 
         ${updateBannerHtml}
 
+        <div class="st-ps-mobile-pair-bar">
+          <span class="st-ps-pair-tag">从A</span>
+          <select class="text_pole st-ps-select" data-change="${usingPresetSrc ? 'unified-preset-source-select' : 'unified-wb-source-select'}" title="选择来源 A（酒馆内或本地 JSON）">
+            ${mobileSourceOptionsHtml}
+          </select>
+          <span class="st-ps-pair-arrow">→</span>
+          <span class="st-ps-pair-tag is-target">进B</span>
+          <select class="text_pole st-ps-select" data-change="${usingPresetTgt ? 'preset-target-select' : 'wb-target-select'}" title="选择目标 B">
+            ${mobileTargetOptionsHtml}
+          </select>
+          <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-pair-file-btn" data-action="open-external-json" data-expect="${usingPresetSrc ? 'preset' : 'worldbook'}" title="打开本地 JSON / 角色卡">
+            <i class="fa-solid fa-folder-open"></i>
+          </button>
+        </div>
+
         <div class="st-ps-mobile-tabs">
           <button type="button" class="st-ps-mob-tab ${state.mobilePane === 'left' ? 'is-active' : ''}" data-action="set-mobile-pane" data-pane="left">
-            来源列表${activeSelectedCount ? ` (已选 ${activeSelectedCount})` : ''}
+            ① 挑 A 的条目${activeSelectedCount ? ` (已选 ${activeSelectedCount})` : ''}
           </button>
           <button type="button" class="st-ps-mob-tab ${state.mobilePane === 'right' ? 'is-active' : ''}" data-action="set-mobile-pane" data-pane="right">
-            目标排布与保存${draftDirtyCount ? ` (+${draftDirtyCount})` : ''}
+            ② 排 B 的位置与保存${draftDirtyCount ? ` (+${draftDirtyCount})` : ''}
           </button>
         </div>
 
