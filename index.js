@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.3.1';
+const CURRENT_EXT_VERSION = '1.3.2';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -3862,16 +3862,22 @@ function renderPresetSourcePaneHtml() {
         <div class="st-ps-row ${isChecked ? 'is-checked' : ''} ${item.isPureMarker ? 'is-marker' : ''}" data-preset-item-id="${escapeAttr(item.identifier)}">
           <div class="st-ps-row-head" data-action="${item.isPureMarker ? '' : 'toggle-preset-item'}" data-item-id="${escapeAttr(item.identifier)}">
             <input type="checkbox" class="st-ps-cb" ${isChecked ? 'checked' : ''} ${item.isPureMarker ? 'disabled' : ''} tabindex="-1" />
-            <span class="st-ps-row-title" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
-            ${
-              matchedRx.length > 0
-                ? `<span class="st-ps-rx-tag is-link" title="自动匹配到关联正则：${escapeAttr(matchedRx.map((r) => r.scriptName).join('、'))}（缝入时可顺带带上）">关联正则(${matchedRx.length})</span>`
-                : ''
-            }
-            <span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>
-            ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : `<span class="st-ps-meta-tag">${escapeHtml(posMeta)}</span>`}
-            ${!item.isPureMarker && !item.enabled ? '<span class="st-ps-meta-tag is-dim">未启用</span>' : ''}
-            ${!item.isPureMarker ? `<span class="st-ps-char-count">${item.charCount}字</span>` : ''}
+            <div class="st-ps-row-main">
+              <div class="st-ps-row-title-line">
+                <span class="st-ps-row-title" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
+              </div>
+              <div class="st-ps-row-meta-line">
+                ${
+                  matchedRx.length > 0
+                    ? `<span class="st-ps-rx-tag is-link" title="自动匹配到关联正则：${escapeAttr(matchedRx.map((r) => r.scriptName).join('、'))}（缝入时可顺带带上）">关联正则(${matchedRx.length})</span>`
+                    : ''
+                }
+                <span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>
+                ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : `<span class="st-ps-meta-tag">${escapeHtml(posMeta)}</span>`}
+                ${!item.isPureMarker && !item.enabled ? '<span class="st-ps-meta-tag is-dim">未启用</span>' : ''}
+                ${!item.isPureMarker ? `<span class="st-ps-char-count">${item.charCount}字</span>` : ''}
+              </div>
+            </div>
             ${
               item.isPureMarker
                 ? ''
@@ -3910,10 +3916,16 @@ function renderPresetSourcePaneHtml() {
               <div class="st-ps-row ${isRxChecked ? 'is-checked' : ''}" data-preset-regex-id="${escapeAttr(rx.id)}">
                 <div class="st-ps-row-head" data-action="toggle-preset-regex" data-regex-id="${escapeAttr(rx.id)}">
                   <input type="checkbox" class="st-ps-cb" ${isRxChecked ? 'checked' : ''} tabindex="-1" />
-                  <span class="st-ps-rx-tag">正则</span>
-                  <span class="st-ps-row-title" title="${escapeAttr(rx.scriptName)}">${escapeHtml(rx.scriptName)}</span>
-                  <span class="st-ps-meta-tag">${escapeHtml(rx.scopeLabel)}</span>
-                  ${!rx.enabled ? '<span class="st-ps-meta-tag is-dim">未启用</span>' : ''}
+                  <div class="st-ps-row-main">
+                    <div class="st-ps-row-title-line">
+                      <span class="st-ps-row-title" title="${escapeAttr(rx.scriptName)}">${escapeHtml(rx.scriptName)}</span>
+                    </div>
+                    <div class="st-ps-row-meta-line">
+                      <span class="st-ps-rx-tag">正则</span>
+                      <span class="st-ps-meta-tag">${escapeHtml(rx.scopeLabel)}</span>
+                      ${!rx.enabled ? '<span class="st-ps-meta-tag is-dim">未启用</span>' : ''}
+                    </div>
+                  </div>
                   <div class="st-ps-row-btns">
                     <button type="button" class="st-ps-icon-act" data-action="toggle-preset-regex-preview" data-regex-id="${escapeAttr(rx.id)}" title="${isRxExpanded ? '收起正则详情' : '查看查找与替换表达式'}">
                       <i class="fa-solid ${isRxExpanded ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
@@ -4047,11 +4059,17 @@ function renderWorldbookSourcePaneHtml() {
                 <div class="st-ps-row-head" data-action="toggle-wb-item" data-uid="${item.uid}">
                   <input type="checkbox" class="st-ps-cb" ${isChecked ? 'checked' : ''} tabindex="-1" />
                   <span class="st-ps-lamp ${item.constant ? 'is-const' : 'is-key'}" title="${item.constant ? '常驻 (Constant)' : '关键词触发'}"></span>
-                  <span class="st-ps-row-title" title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</span>
-                  <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
-                  ${col?.sameTitle ? '<span class="st-ps-meta-tag is-warn">同名</span>' : ''}
-                  ${col?.overlapKeys?.length ? `<span class="st-ps-meta-tag is-warn" title="重合词: ${escapeAttr(col.overlapKeys.join(', '))}">词重合</span>` : ''}
-                  <span class="st-ps-char-count">${item.charCount}字</span>
+                  <div class="st-ps-row-main">
+                    <div class="st-ps-row-title-line">
+                      <span class="st-ps-row-title" title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</span>
+                    </div>
+                    <div class="st-ps-row-meta-line">
+                      <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
+                      ${col?.sameTitle ? '<span class="st-ps-meta-tag is-warn">同名</span>' : ''}
+                      ${col?.overlapKeys?.length ? `<span class="st-ps-meta-tag is-warn" title="重合词: ${escapeAttr(col.overlapKeys.join(', '))}">词重合</span>` : ''}
+                      <span class="st-ps-char-count">${item.charCount}字</span>
+                    </div>
+                  </div>
                   <div class="st-ps-row-btns">
                     <button type="button" class="st-ps-icon-act" data-action="toggle-wb-preview" data-uid="${item.uid}" title="${isExpanded ? '收起' : '查看内容'}">
                       <i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
@@ -4249,13 +4267,19 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
             <span class="st-ps-drag-handle" title="拖拽调整顺序"><i class="fa-solid fa-grip-vertical"></i></span>
             <span class="st-ps-idx">${idx + 1}</span>
             <input type="checkbox" class="st-ps-cb" ${item.enabled ? 'checked' : ''} data-action="toggle-target-preset-enable" data-item-id="${escapeAttr(item.identifier)}" title="启用/禁用此条目" />
-            <span class="st-ps-row-title" title="${escapeAttr(item.slotLabel || item.name)}">${escapeHtml(item.slotLabel || item.name)}</span>
-            ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : item.isBuiltin ? '<span class="st-ps-meta-tag">内置</span>' : `<span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>`}
-            ${!item.isPureMarker && item.injectionPosition === 1 ? `<span class="st-ps-meta-tag">@D${item.injectionDepth}</span>` : ''}
+            <div class="st-ps-row-main">
+              <div class="st-ps-row-title-line">
+                <span class="st-ps-row-title" title="${escapeAttr(item.slotLabel || item.name)}">${escapeHtml(item.slotLabel || item.name)}</span>
+              </div>
+              <div class="st-ps-row-meta-line">
+                ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : item.isBuiltin ? '<span class="st-ps-meta-tag">内置</span>' : `<span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>`}
+                ${!item.isPureMarker && item.injectionPosition === 1 ? `<span class="st-ps-meta-tag">@D${item.injectionDepth}</span>` : ''}
+                ${isStaged ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>` : ''}
+              </div>
+            </div>
             ${
               isStaged
-                ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>
-                   <button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-preset-item" data-item-id="${escapeAttr(item.identifier)}" title="从 B 中拆回此条">拆回</button>`
+                ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-preset-item" data-item-id="${escapeAttr(item.identifier)}" title="从 B 中拆回此条">拆回</button>`
                 : savedBatch
                   ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="unstitch-preset-batch" data-batch-id="${escapeAttr(savedBatch.batchId)}" title="来自「${escapeAttr(savedBatch.sourceName)}」，点击整批拆回">拆回</button>`
                   : ''
@@ -4330,13 +4354,19 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
             <div class="st-ps-row-head" data-action="toggle-target-regex-expand" data-regex-id="${escapeAttr(rx.id)}">
               <span class="st-ps-idx">R${rIdx + 1}</span>
               <input type="checkbox" class="st-ps-cb" ${rx.enabled ? 'checked' : ''} data-action="toggle-target-regex-enable" data-regex-id="${escapeAttr(rx.id)}" title="启用/禁用此条预设正则" />
-              <span class="st-ps-rx-tag">正则</span>
-              <span class="st-ps-row-title" title="${escapeAttr(rx.scriptName)}">${escapeHtml(rx.scriptName)}</span>
-              <span class="st-ps-meta-tag">${escapeHtml(rx.scopeLabel)}</span>
+              <div class="st-ps-row-main">
+                <div class="st-ps-row-title-line">
+                  <span class="st-ps-row-title" title="${escapeAttr(rx.scriptName)}">${escapeHtml(rx.scriptName)}</span>
+                </div>
+                <div class="st-ps-row-meta-line">
+                  <span class="st-ps-rx-tag">正则</span>
+                  <span class="st-ps-meta-tag">${escapeHtml(rx.scopeLabel)}</span>
+                  ${isRxStaged ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(rxStagedInfo?.sourceName || '')}">新插入</span>` : ''}
+                </div>
+              </div>
               ${
                 isRxStaged
-                  ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(rxStagedInfo?.sourceName || '')}">新插入</span>
-                     <button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-preset-regex" data-regex-id="${escapeAttr(rx.id)}" title="从 B 中拆回此条正则">拆回</button>`
+                  ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-preset-regex" data-regex-id="${escapeAttr(rx.id)}" title="从 B 中拆回此条正则">拆回</button>`
                   : savedRxBatch
                     ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="unstitch-preset-batch" data-batch-id="${escapeAttr(savedRxBatch.batchId)}" title="来自「${escapeAttr(savedRxBatch.sourceName)}」，点击整批拆回">拆回</button>`
                     : ''
@@ -4603,12 +4633,18 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
             <span class="st-ps-idx">${idx + 1}</span>
             <input type="checkbox" class="st-ps-cb" ${item.enabled ? 'checked' : ''} data-action="toggle-target-wb-enable" data-uid="${item.uid}" title="启用/禁用" />
             <span class="st-ps-lamp ${item.constant ? 'is-const' : 'is-key'} interactable" data-action="toggle-target-wb-lamp" data-uid="${item.uid}" title="点击切换 常驻 / 关键词"></span>
-            <span class="st-ps-row-title" title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</span>
-            <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
+            <div class="st-ps-row-main">
+              <div class="st-ps-row-title-line">
+                <span class="st-ps-row-title" title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</span>
+              </div>
+              <div class="st-ps-row-meta-line">
+                <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
+                ${isStaged ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>` : ''}
+              </div>
+            </div>
             ${
               isStaged
-                ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>
-                   <button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-wb-item" data-uid="${item.uid}" title="从 B 中拆回此条">拆回</button>`
+                ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-wb-item" data-uid="${item.uid}" title="从 B 中拆回此条">拆回</button>`
                 : savedBatch
                   ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="unstitch-wb-batch" data-batch-id="${escapeAttr(savedBatch.batchId)}" title="来自「${escapeAttr(savedBatch.sourceName)}」，点击整批拆回">拆回</button>`
                   : ''
