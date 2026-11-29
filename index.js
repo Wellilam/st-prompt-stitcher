@@ -3011,7 +3011,6 @@ function renderPresetSourcePaneHtml() {
   const extPresets = getExternalPresets();
   const visibleItems = getFilteredPresetSourceItems();
   const checkedItems = getCheckedPresetModulesInOrder();
-  const combinedSourceOptions = buildUnifiedPresetSourceOptionsHtml();
   const toPresetTarget = isUsingPresetTarget();
 
   const listHtml =
@@ -3112,8 +3111,6 @@ function renderWorldbookSourcePaneHtml() {
   const collisionInfo = !toPresetTarget
     ? analyzeWorldbookCollisions(visibleItems, targetData)
     : { byUid: new Map() };
-
-  const combinedSourceOptions = buildUnifiedWbSourceOptionsHtml();
 
   const listHtml =
     visibleItems.length === 0
@@ -3443,8 +3440,6 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
       })
     : getCheckedWorldbookEntriesInOrder();
   const pendingLeftCount = pendingLeftItems.length;
-
-  const targetOptions = buildWbTargetOptionsHtml();
 
   const orderedItems = draft
     ? extractWorldbookInspectItems(draft.data, draft.uidOrder)
