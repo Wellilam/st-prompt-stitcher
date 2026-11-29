@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.1.0';
+const CURRENT_EXT_VERSION = '1.1.1';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -99,6 +99,9 @@ const state = {
 
   hostPresetNames: [],
   hostWorldbookNames: [],
+  apiFetchedWorldbookNames: [],
+  hasFetchedWorldbookListFromApi: false,
+  hostAccountHandle: '',
   loadedHostPresets: new Map(),
   loadedHostWorldbooks: new Map(),
   externalFiles: new Map(),
@@ -136,7 +139,7 @@ const state = {
   expandedWbPreviewUids: new Set(),
 
   // 右侧目标世界书草稿与任意条目定位状态
-  wbTargetName: '__NEW_BLANK__',
+  wbTargetName: '',
   wbDraft: null, // { baseName, data, uidOrder: number[], stagedMeta: Map<uid, { sourceName, sourceKind, name }>, dirty: boolean }
   wbAnchorTargetUid: '__BOTTOM__', // '__TOP__' | '__BOTTOM__' | number uid
   wbAnchorPos: 'after', // 'before' | 'after'
@@ -411,34 +414,43 @@ function getActiveOpenAiPresetName() {
 
 function refreshHostPresetNames() {
   const pm = getOpenAiPresetManager();
+  const seen = new Set();
   const names = [];
+  const pushName = (raw) => {
+    const s = String(raw ?? '').trim();
+    if (!s || s === '---' || s.startsWith('--') || s.startsWith('—') || seen.has(s)) return;
+    seen.add(s);
+    names.push(s);
+  };
+
   if (pm) {
     try {
       const all = pm.getAllPresets?.();
       if (Array.isArray(all)) {
-        for (const n of all) {
-          const s = String(n || '').trim();
-          if (s && !names.includes(s)) names.push(s);
-        }
-      } else {
-        const listInfo = pm.getPresetList?.('openai');
-        const pn = listInfo?.preset_names;
-        if (Array.isArray(pn)) {
-          for (const n of pn) {
-            const s = String(n || '').trim();
-            if (s && !names.includes(s)) names.push(s);
-          }
-        } else if (pn && typeof pn === 'object') {
-          for (const n of Object.keys(pn)) {
-            const s = String(n || '').trim();
-            if (s && !names.includes(s)) names.push(s);
-          }
-        }
+        for (const n of all) pushName(n);
       }
     } catch (err) {
-      console.warn(`[${MODULE_ID}] 读取预设列表异常:`, err);
+      console.warn(`[${MODULE_ID}] pm.getAllPresets 读取异常:`, err);
+    }
+
+    try {
+      const listInfo = pm.getPresetList?.('openai') || pm.getPresetList?.();
+      const pn = listInfo?.preset_names;
+      if (Array.isArray(pn)) {
+        for (const n of pn) pushName(n);
+      } else if (pn && typeof pn === 'object') {
+        for (const n of Object.keys(pn)) pushName(n);
+      }
+    } catch (err) {
+      console.warn(`[${MODULE_ID}] pm.getPresetList 读取异常:`, err);
     }
   }
+
+  document.querySelectorAll('#settings_preset_openai option').forEach((opt) => {
+    if (opt.value === '' || opt.disabled) return;
+    pushName(opt.textContent);
+  });
+
   state.hostPresetNames = names;
   return names;
 }
@@ -448,24 +460,60 @@ function readHostOpenAiPreset(name) {
   if (!target) return null;
   const pm = getOpenAiPresetManager();
 
+  const tryParsePresetObj = (raw) => {
+    if (!raw) return null;
+    let obj = raw;
+    if (typeof obj === 'string') {
+      try {
+        obj = JSON.parse(obj);
+      } catch (_e) {
+        return null;
+      }
+    }
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      return obj;
+    }
+    return null;
+  };
+
   if (pm) {
     try {
-      const knownNames = pm.getAllPresets?.();
-      const maybeExists = !Array.isArray(knownNames) || knownNames.includes(target);
-      let raw = maybeExists ? pm.getCompletionPresetByName?.(target) : null;
-      if (!raw && maybeExists) {
-        const { presets, preset_names } = pm.getPresetList?.('openai') || {};
-        if (Array.isArray(presets) && preset_names) {
-          const idx = Array.isArray(preset_names)
-            ? preset_names.indexOf(target)
-            : preset_names[target];
-          if (idx !== undefined && idx >= 0 && presets[idx]) {
-            raw = presets[idx];
+      const { presets, preset_names } = pm.getPresetList?.('openai') || pm.getPresetList?.() || {};
+      let raw = null;
+      if (Array.isArray(presets) && preset_names) {
+        let idx = -1;
+        if (Array.isArray(preset_names)) {
+          idx = preset_names.indexOf(target);
+          if (idx < 0) {
+            idx = preset_names.findIndex(
+              (n) => String(n || '').trim().toLowerCase() === target.toLowerCase()
+            );
+          }
+        } else if (typeof preset_names === 'object') {
+          if (preset_names[target] !== undefined) {
+            idx = Number(preset_names[target]);
+          } else {
+            const hitKey = Object.keys(preset_names).find(
+              (k) => k.trim().toLowerCase() === target.toLowerCase()
+            );
+            if (hitKey !== undefined) idx = Number(preset_names[hitKey]);
           }
         }
+        if (Number.isInteger(idx) && idx >= 0 && presets[idx]) {
+          raw = tryParsePresetObj(presets[idx]);
+        }
       }
-      if (raw && typeof raw === 'object') {
-        const cloned = deepClone(raw);
+
+      if (!raw) {
+        const knownNames = pm.getAllPresets?.();
+        const maybeExists = !Array.isArray(knownNames) || knownNames.includes(target);
+        if (maybeExists) {
+          raw = tryParsePresetObj(pm.getCompletionPresetByName?.(target));
+        }
+      }
+
+      if (raw) {
+        const cloned = ensureValidOpenAiPresetStructure(deepClone(raw));
         state.loadedHostPresets.set(target, cloned);
         return deepClone(cloned);
       }
@@ -480,21 +528,60 @@ function readHostOpenAiPreset(name) {
   return null;
 }
 
+async function resolveHostAccountQueryParam() {
+  if (state.hostAccountHandle) return state.hostAccountHandle;
+  try {
+    const resp = await fetch('/api/bootstrap/metadata', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (typeof data?.account === 'string' && data.account.trim()) {
+        state.hostAccountHandle = data.account.trim();
+        return state.hostAccountHandle;
+      }
+    }
+  } catch (_e) {}
+  return '';
+}
+
 async function hydrateHostOpenAiPresetIfNeeded(name) {
   const target = String(name || '').trim();
   if (!target) return null;
   const syncHit = readHostOpenAiPreset(target);
   if (syncHit) return syncHit;
 
+  // 1) Luker v2.9+ 原生 context.readPresetDocument('openai', target)
   try {
-    const resp = await fetch(
-      `/api/presets/get?apiId=openai&name=${encodeURIComponent(target)}`,
-      { headers: getRequestHeadersJson() }
-    );
-    if (resp.ok) {
+    const ctx = getContext();
+    if (typeof ctx.readPresetDocument === 'function') {
+      const doc = await ctx.readPresetDocument('openai', target);
+      if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+        const normalized = ensureValidOpenAiPresetStructure(deepClone(doc));
+        state.loadedHostPresets.set(target, normalized);
+        return deepClone(normalized);
+      }
+    }
+  } catch (_e) {}
+
+  // 2) 带 account 参数的 /api/presets/get（兼容 Luker 账号作用域资源校验）及无 account 回退
+  try {
+    const account = await resolveHostAccountQueryParam();
+    const urls = account
+      ? [
+          `/api/presets/get?account=${encodeURIComponent(account)}&apiId=openai&name=${encodeURIComponent(target)}`,
+          `/api/presets/get?apiId=openai&name=${encodeURIComponent(target)}`,
+        ]
+      : [`/api/presets/get?apiId=openai&name=${encodeURIComponent(target)}`];
+
+    for (const url of urls) {
+      const resp = await fetch(url, { headers: getRequestHeadersJson() });
+      if (!resp.ok) continue;
       const doc = await resp.json();
       const unwrapped =
-        doc && typeof doc === 'object' && doc.value && Array.isArray(doc.value.prompts)
+        doc && typeof doc === 'object' && doc.value && typeof doc.value === 'object'
           ? doc.value
           : doc;
       if (unwrapped && typeof unwrapped === 'object' && !Array.isArray(unwrapped)) {
@@ -554,15 +641,51 @@ async function saveHostOpenAiPreset(targetName, presetData, { switchActive = tru
   return savedName;
 }
 
+function isPlaceholderWorldbookName(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return true;
+  if (
+    s === '---' ||
+    s.startsWith('--') ||
+    s.startsWith('—') ||
+    /^[-—\s]*pick to edit/i.test(s) ||
+    /^[-—\s]*world info not found/i.test(s) ||
+    /^[-—\s]*select/i.test(s) ||
+    s.includes('未找到世界书') ||
+    s.includes('选择以编辑') ||
+    s.includes('请选择')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function refreshHostWorldbookNames() {
   const seen = new Set();
   const names = [];
   const pushName = (raw) => {
     const s = String(raw ?? '').trim();
-    if (!s || s === '---' || s.startsWith('—') || seen.has(s)) return;
+    if (isPlaceholderWorldbookName(s) || seen.has(s)) return;
     seen.add(s);
     names.push(s);
   };
+
+  if (Array.isArray(state.apiFetchedWorldbookNames)) {
+    for (const w of state.apiFetchedWorldbookNames) pushName(w);
+  }
+
+  try {
+    const ctx = getContext();
+    if (typeof ctx.getWorldInfoNames === 'function') {
+      const ctxNames = ctx.getWorldInfoNames();
+      if (Array.isArray(ctxNames)) {
+        for (const w of ctxNames) pushName(w);
+      }
+    }
+    if (Array.isArray(ctx.world_names)) {
+      for (const w of ctx.world_names) pushName(w);
+    }
+  } catch (_e) {}
 
   if (Array.isArray(globalThis.world_names)) {
     for (const w of globalThis.world_names) pushName(w);
@@ -570,26 +693,93 @@ function refreshHostWorldbookNames() {
   if (Array.isArray(state.hostWorldInfoModule?.world_names)) {
     for (const w of state.hostWorldInfoModule.world_names) pushName(w);
   }
-  for (const sel of ['#world_editor_select option', '#world_info option']) {
-    document.querySelectorAll(sel).forEach((opt) => {
-      if (opt.value === '') return;
-      pushName(opt.textContent);
-    });
+
+  if (names.length === 0) {
+    for (const sel of [
+      '#world_editor_select option',
+      '#world_info option',
+      '#character_world option',
+      '#persona_description_lorebook option',
+    ]) {
+      document.querySelectorAll(sel).forEach((opt) => {
+        if (opt.value === '' || opt.disabled) return;
+        pushName(opt.textContent);
+      });
+    }
   }
 
   state.hostWorldbookNames = names;
   return names;
 }
 
+async function fetchHostWorldbookListFromApi({ force = false } = {}) {
+  if (!force && state.hasFetchedWorldbookListFromApi && state.hostWorldbookNames.length > 0) {
+    return state.hostWorldbookNames;
+  }
+  state.hasFetchedWorldbookListFromApi = true;
+
+  try {
+    const resp = await fetch('/api/worldinfo/list', {
+      method: 'POST',
+      headers: getRequestHeadersJson(),
+      body: JSON.stringify({}),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const list = Array.isArray(data)
+        ? data
+            .map((item) =>
+              typeof item === 'string'
+                ? item.trim()
+                : String(item?.file_id || item?.name || '').trim()
+            )
+            .filter((s) => !isPlaceholderWorldbookName(s))
+        : Array.isArray(data?.names)
+          ? data.names.map((s) => String(s || '').trim()).filter((s) => !isPlaceholderWorldbookName(s))
+          : [];
+      if (list.length > 0) {
+        state.apiFetchedWorldbookNames = list;
+        return refreshHostWorldbookNames();
+      }
+    }
+  } catch (_e) {}
+
+  return refreshHostWorldbookNames();
+}
+
 async function readHostWorldbook(name, { forceRefresh = false } = {}) {
-  const bookName = String(name || '').trim();
-  if (!bookName || bookName === '__NEW_BLANK__') {
+  const bookName = String(name || '')
+    .trim()
+    .replace(/\.json$/i, '');
+  if (!bookName || bookName === '__NEW_BLANK__' || isPlaceholderWorldbookName(bookName)) {
     return { entries: {} };
   }
   if (!forceRefresh && state.loadedHostWorldbooks.has(bookName)) {
     return deepClone(state.loadedHostWorldbooks.get(bookName));
   }
 
+  // 1) 优先直接调用 POST /api/worldinfo/get（SillyTavern、Luker、TauriTavern 全部原生支持，且不会触发 Luker GET 缓存弹窗报错）
+  try {
+    const resp = await fetch('/api/worldinfo/get', {
+      method: 'POST',
+      headers: getRequestHeadersJson(),
+      body: JSON.stringify({ name: bookName }),
+    });
+    if (resp.ok) {
+      const raw = await resp.json();
+      const unwrapped =
+        raw && typeof raw === 'object' && raw.value && typeof raw.value === 'object'
+          ? raw.value
+          : raw;
+      if (unwrapped && typeof unwrapped === 'object') {
+        const normalized = ensureValidWorldbookObject(unwrapped);
+        state.loadedHostWorldbooks.set(bookName, normalized);
+        return deepClone(normalized);
+      }
+    }
+  } catch (_e) {}
+
+  // 2) 回退到宿主 context.loadWorldInfo(bookName)
   try {
     const ctx = getContext();
     if (typeof ctx.loadWorldInfo === 'function') {
@@ -600,20 +790,34 @@ async function readHostWorldbook(name, { forceRefresh = false } = {}) {
         return deepClone(normalized);
       }
     }
+  } catch (err) {
+    console.warn(`[${MODULE_ID}] loadWorldInfo("${bookName}") 失败:`, err);
+  }
+
+  // 3) 兼容 Luker GET /api/worldinfo/get?account=...&name=...
+  try {
+    const account = await resolveHostAccountQueryParam();
+    if (account) {
+      const resp = await fetch(
+        `/api/worldinfo/get?account=${encodeURIComponent(account)}&name=${encodeURIComponent(bookName)}`,
+        { headers: getRequestHeadersJson() }
+      );
+      if (resp.ok) {
+        const raw = await resp.json();
+        const unwrapped =
+          raw && typeof raw === 'object' && raw.value && typeof raw.value === 'object'
+            ? raw.value
+            : raw;
+        if (unwrapped && typeof unwrapped === 'object') {
+          const normalized = ensureValidWorldbookObject(unwrapped);
+          state.loadedHostWorldbooks.set(bookName, normalized);
+          return deepClone(normalized);
+        }
+      }
+    }
   } catch (_e) {}
 
-  const resp = await fetch('/api/worldinfo/get', {
-    method: 'POST',
-    headers: getRequestHeadersJson(),
-    body: JSON.stringify({ name: bookName }),
-  });
-  if (!resp.ok) {
-    throw new Error(`读取世界书 "${bookName}" 失败 (HTTP ${resp.status})`);
-  }
-  const raw = await resp.json();
-  const normalized = ensureValidWorldbookObject(raw);
-  state.loadedHostWorldbooks.set(bookName, normalized);
-  return deepClone(normalized);
+  throw new Error(`读取世界书 "${bookName}" 失败`);
 }
 
 async function saveHostWorldbook(targetName, worldData) {
@@ -890,10 +1094,15 @@ function resetPresetDraftFromHost(force = false) {
     state.presetDraft = null;
     return;
   }
-  if (!force && state.presetDraft && state.presetDraft.baseName === targetName) {
+  const hostData = readHostOpenAiPreset(targetName);
+  if (
+    !force &&
+    state.presetDraft &&
+    state.presetDraft.baseName === targetName &&
+    (state.presetDraft.hydrated || !hostData)
+  ) {
     return;
   }
-  const hostData = readHostOpenAiPreset(targetName);
   if (!hostData) {
     state.presetDraft = null;
     return;
@@ -904,6 +1113,7 @@ function resetPresetDraftFromHost(force = false) {
     data: normalized,
     stagedMeta: new Map(),
     dirty: false,
+    hydrated: true,
   };
 
   // 确保锚点条目存在于当前底板中，默认定位在 chatHistory 之前
@@ -1221,13 +1431,66 @@ function normalizeSingleWorldbookEntry(rawEntry, fallbackUid = 0) {
   };
 }
 
+function looksLikeWorldbookEntryObject(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  return (
+    Object.hasOwn(item, 'content') ||
+    Object.hasOwn(item, 'key') ||
+    Object.hasOwn(item, 'keys') ||
+    Object.hasOwn(item, 'comment') ||
+    Object.hasOwn(item, 'constant') ||
+    Object.hasOwn(item, 'uid') ||
+    Object.hasOwn(item, 'insertion_order')
+  );
+}
+
+function extractRawWorldbookEntriesContainer(rawObj) {
+  if (!rawObj || typeof rawObj !== 'object') return {};
+  if (Array.isArray(rawObj)) return rawObj;
+
+  const unwrapped =
+    rawObj.value && typeof rawObj.value === 'object' ? rawObj.value : rawObj;
+
+  const candidates = [
+    unwrapped.entries,
+    unwrapped.originalData?.entries,
+    unwrapped.data?.character_book?.entries,
+    unwrapped.character_book?.entries,
+    unwrapped.data?.character_book,
+    unwrapped.character_book,
+    unwrapped.world_info?.entries,
+    unwrapped.lorebook?.entries,
+    unwrapped.book?.entries,
+    unwrapped.data?.entries,
+  ];
+
+  for (const c of candidates) {
+    if (Array.isArray(c) && c.some(looksLikeWorldbookEntryObject)) {
+      return c;
+    }
+    if (c && typeof c === 'object' && !Array.isArray(c) && Object.keys(c).length > 0) {
+      return c;
+    }
+  }
+
+  for (const c of candidates) {
+    if (Array.isArray(c) || (c && typeof c === 'object')) {
+      return c;
+    }
+  }
+
+  // 兼容顶层直接是 { "0": { key, content }, "1": { ... } } 的无 entries 包装世界书
+  const values = Object.values(unwrapped);
+  if (values.length > 0 && values.every((v) => v === null || looksLikeWorldbookEntryObject(v))) {
+    return unwrapped;
+  }
+
+  return {};
+}
+
 function ensureValidWorldbookObject(rawObj) {
   const entriesOut = {};
-  const rawEntries =
-    rawObj?.entries ??
-    rawObj?.data?.character_book?.entries ??
-    rawObj?.character_book?.entries ??
-    {};
+  const rawEntries = extractRawWorldbookEntriesContainer(rawObj);
 
   const usedUids = new Set();
   const allocUid = (preferred) => {
@@ -1243,6 +1506,7 @@ function ensureValidWorldbookObject(rawObj) {
 
   if (Array.isArray(rawEntries)) {
     rawEntries.forEach((item, idx) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return;
       const norm = normalizeSingleWorldbookEntry(item, idx);
       const uid = allocUid(norm.uid);
       norm.uid = uid;
@@ -1250,6 +1514,7 @@ function ensureValidWorldbookObject(rawObj) {
     });
   } else if (rawEntries && typeof rawEntries === 'object') {
     Object.entries(rawEntries).forEach(([k, item], idx) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return;
       const fallback = Number.isInteger(Number(k)) && Number(k) >= 0 ? Number(k) : idx;
       const norm = normalizeSingleWorldbookEntry(item, fallback);
       const uid = allocUid(norm.uid);
@@ -1357,7 +1622,14 @@ function syncWbDraftOrdersFromUidOrder() {
 
 function resetWbDraftFromHost(force = false) {
   const targetName = state.wbTargetName || '__NEW_BLANK__';
-  if (!force && state.wbDraft && state.wbDraft.baseName === targetName) {
+  const isLoadedInHostMap =
+    targetName === '__NEW_BLANK__' || state.loadedHostWorldbooks.has(targetName);
+  if (
+    !force &&
+    state.wbDraft &&
+    state.wbDraft.baseName === targetName &&
+    (state.wbDraft.hydrated || !isLoadedInHostMap)
+  ) {
     return;
   }
   const baseRaw =
@@ -1374,6 +1646,7 @@ function resetWbDraftFromHost(force = false) {
     uidOrder,
     stagedMeta: new Map(),
     dirty: false,
+    hydrated: isLoadedInHostMap,
   };
 
   if (
@@ -1669,40 +1942,104 @@ function convertWorldbookEntriesToPresetModules(
  * 外部本地 JSON 免导入解析器
  * ========================================================================== */
 
+function decodeBase64Utf8(b64) {
+  const clean = String(b64 || '').replace(/[^A-Za-z0-9+/=]/g, '');
+  const binStr = atob(clean);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i += 1) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+/**
+ * 免导入直接从角色卡 PNG 二进制中提取 tEXt / iTXt 内嵌的 chara / ccv3 JSON 文本
+ */
+function extractJsonTextFromPngBuffer(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  if (
+    bytes.length < 24 ||
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47
+  ) {
+    throw new Error('不是有效的 PNG 图像文件');
+  }
+
+  const view = new DataView(arrayBuffer);
+  const asciiDecoder = new TextDecoder('latin1');
+  let offset = 8;
+  let charaPayload = '';
+  let ccv3Payload = '';
+
+  while (offset + 12 <= bytes.length) {
+    const length = view.getUint32(offset, false);
+    const type = asciiDecoder.decode(bytes.subarray(offset + 4, offset + 8));
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > bytes.length) break;
+
+    if (type === 'tEXt' || type === 'iTXt') {
+      const chunkBytes = bytes.subarray(dataStart, dataEnd);
+      const nullIdx = chunkBytes.indexOf(0);
+      if (nullIdx > 0) {
+        const keyword = asciiDecoder.decode(chunkBytes.subarray(0, nullIdx)).toLowerCase();
+        if (keyword === 'chara' || keyword === 'ccv3') {
+          let textStart = nullIdx + 1;
+          if (type === 'iTXt') {
+            // iTXt: compressionFlag(1), compressionMethod(1), languageTag\0, translatedKeyword\0
+            let zeroes = 0;
+            textStart = nullIdx + 3;
+            while (textStart < chunkBytes.length && zeroes < 2) {
+              if (chunkBytes[textStart] === 0) zeroes += 1;
+              textStart += 1;
+            }
+          }
+          const rawB64 = asciiDecoder.decode(chunkBytes.subarray(textStart)).trim();
+          if (keyword === 'ccv3') ccv3Payload = rawB64;
+          else if (!charaPayload) charaPayload = rawB64;
+        }
+      }
+    }
+
+    if (type === 'IEND') break;
+    offset = dataEnd + 4;
+  }
+
+  const chosen = ccv3Payload || charaPayload;
+  if (!chosen) {
+    throw new Error('该 PNG 图片中未找到角色卡数据 (chara / ccv3)');
+  }
+  return chosen.startsWith('{') ? chosen : decodeBase64Utf8(chosen);
+}
+
 function parseExternalJsonPayload(fileName, rawText) {
-  const parsed = JSON.parse(String(rawText || '').replace(/^\uFEFF/, ''));
+  const cleanedText = String(rawText || '')
+    .replace(/^\uFEFF/, '')
+    .trim();
+  if (!cleanedText) {
+    throw new Error('文件内容为空');
+  }
+
+  let parsed = JSON.parse(cleanedText);
+  if (typeof parsed?.json_data === 'string' && parsed.json_data.trim().startsWith('{')) {
+    try {
+      const inner = JSON.parse(parsed.json_data);
+      if (inner && typeof inner === 'object') parsed = { ...parsed, ...inner };
+    } catch (_e) {}
+  }
+
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('JSON 顶层不是有效对象');
   }
 
   const baseTitle =
-    String(fileName || '外部文件.json').replace(/\.json$/i, '').trim() || '外部文件';
+    String(fileName || '外部文件.json')
+      .replace(/\.(json|png)$/i, '')
+      .trim() || '外部文件';
 
-  const charBook = parsed?.data?.character_book || parsed?.character_book;
-  if (
-    charBook &&
-    (Array.isArray(charBook.entries) || (charBook.entries && typeof charBook.entries === 'object'))
-  ) {
-    const charName = String(parsed?.data?.name || parsed?.name || baseTitle).trim();
-    const worldData = ensureValidWorldbookObject({ entries: charBook.entries });
-    return {
-      kind: 'worldbook',
-      subKind: 'character_book',
-      sourceTitle: `${charName} (卡内世界书)`,
-      worldData,
-    };
-  }
-
-  if (parsed.entries && (Array.isArray(parsed.entries) || typeof parsed.entries === 'object')) {
-    const worldData = ensureValidWorldbookObject(parsed);
-    return {
-      kind: 'worldbook',
-      subKind: 'worldbook',
-      sourceTitle: baseTitle,
-      worldData,
-    };
-  }
-
+  // 1) Chat Completion 预设 JSON
   if (Array.isArray(parsed.prompts)) {
     const presetData = ensureValidOpenAiPresetStructure(parsed);
     return {
@@ -1713,7 +2050,53 @@ function parseExternalJsonPayload(fileName, rawText) {
     };
   }
 
-  throw new Error('未识别的 JSON：仅支持 Chat Completion 预设、世界书或带世界书的角色卡 JSON');
+  // 2) 角色卡 V2 / V3 JSON（含内嵌 character_book）
+  const charBook = parsed?.data?.character_book || parsed?.character_book;
+  if (
+    charBook &&
+    (Array.isArray(charBook) ||
+      Array.isArray(charBook.entries) ||
+      (charBook.entries && typeof charBook.entries === 'object'))
+  ) {
+    const charName = String(parsed?.data?.name || parsed?.name || baseTitle).trim();
+    const worldData = ensureValidWorldbookObject(
+      Array.isArray(charBook) ? { entries: charBook } : { entries: charBook.entries }
+    );
+    return {
+      kind: 'worldbook',
+      subKind: 'character_book',
+      sourceTitle: `${charName} (卡内世界书)`,
+      worldData,
+    };
+  }
+
+  // 3) 各类标准/变体世界书 JSON（entries / originalData.entries / world_info / lorebook / 顶层数组或 UID 字典）
+  const extractedContainer = extractRawWorldbookEntriesContainer(parsed);
+  const hasEntriesKey =
+    Object.hasOwn(parsed, 'entries') ||
+    Object.hasOwn(parsed, 'originalData') ||
+    Object.hasOwn(parsed, 'world_info') ||
+    Object.hasOwn(parsed, 'lorebook') ||
+    Object.hasOwn(parsed, 'book');
+  const containerCount = Array.isArray(extractedContainer)
+    ? extractedContainer.length
+    : Object.keys(extractedContainer || {}).length;
+
+  if (hasEntriesKey || containerCount > 0) {
+    const worldData = ensureValidWorldbookObject(parsed);
+    return {
+      kind: 'worldbook',
+      subKind: 'worldbook',
+      sourceTitle: String(parsed?.name || baseTitle).trim() || baseTitle,
+      worldData,
+    };
+  }
+
+  if (parsed?.data?.name || parsed?.spec === 'chara_card_v2' || parsed?.spec === 'chara_card_v3') {
+    throw new Error('该角色卡未内嵌世界书 (character_book 为空)');
+  }
+
+  throw new Error('未识别的文件结构：仅支持 Chat Completion 预设、世界书或带世界书的角色卡 (.json / .png)');
 }
 
 /* ============================================================================
@@ -2040,14 +2423,7 @@ function syncDefaultSelections() {
   const extPresets = getExternalPresets();
   const extWbs = getExternalWorldbooks();
 
-  if (state.presetSourceType === 'host') {
-    if (!state.presetSourceKey || !state.hostPresetNames.includes(state.presetSourceKey)) {
-      state.presetSourceKey = activePreset || state.hostPresetNames[0] || '';
-    }
-  } else if (!state.presetSourceKey || !state.externalFiles.has(state.presetSourceKey)) {
-    state.presetSourceKey = extPresets[0]?.id || '';
-  }
-
+  // 1) 先确定右侧目标预设（默认当前激活预设）
   if (!state.presetTargetName || !state.hostPresetNames.includes(state.presetTargetName)) {
     state.presetTargetName = activePreset || state.hostPresetNames[0] || '';
     state.presetNewNameDirty = false;
@@ -2056,17 +2432,27 @@ function syncDefaultSelections() {
     state.presetNewName = `${state.presetTargetName || '默认预设'}_缝合`;
   }
 
-  if (state.wbSourceType === 'host') {
-    if (!state.wbSourceKey || !state.hostWorldbookNames.includes(state.wbSourceKey)) {
-      state.wbSourceKey = state.hostWorldbookNames[0] || '';
+  // 2) 左侧源预设：默认优先选酒馆内另一个不同的预设，直接支持「酒馆内俩预设互缝」
+  if (state.presetSourceType === 'host') {
+    if (!state.presetSourceKey || !state.hostPresetNames.includes(state.presetSourceKey)) {
+      const anotherHostPreset = state.hostPresetNames.find((n) => n !== state.presetTargetName);
+      state.presetSourceKey = anotherHostPreset || activePreset || state.hostPresetNames[0] || '';
     }
-  } else if (!state.wbSourceKey || !state.externalFiles.has(state.wbSourceKey)) {
-    state.wbSourceKey = extWbs[0]?.id || '';
+  } else if (!state.presetSourceKey || !state.externalFiles.has(state.presetSourceKey)) {
+    if (extPresets.length > 0) {
+      state.presetSourceKey = extPresets[0].id;
+    } else {
+      state.presetSourceType = 'host';
+      const anotherHostPreset = state.hostPresetNames.find((n) => n !== state.presetTargetName);
+      state.presetSourceKey = anotherHostPreset || activePreset || state.hostPresetNames[0] || '';
+    }
   }
 
+  // 3) 右侧目标世界书：若酒馆内有已安装的世界书，默认选中第一本，方便直接「酒馆内俩世界书互缝」
   if (
-    state.wbTargetName !== '__NEW_BLANK__' &&
-    !state.hostWorldbookNames.includes(state.wbTargetName)
+    !state.wbTargetName ||
+    (state.wbTargetName !== '__NEW_BLANK__' &&
+      !state.hostWorldbookNames.includes(state.wbTargetName))
   ) {
     state.wbTargetName = state.hostWorldbookNames[0] || '__NEW_BLANK__';
     state.wbNewNameDirty = false;
@@ -2074,6 +2460,23 @@ function syncDefaultSelections() {
   if (state.wbTargetName === '__NEW_BLANK__' && state.wbSaveMode === 'overwrite') {
     state.wbSaveMode = 'save_as';
   }
+
+  // 4) 左侧源世界书：若酒馆内有多本世界书，默认优先选与右侧不同的另一本世界书
+  if (state.wbSourceType === 'host') {
+    if (!state.wbSourceKey || !state.hostWorldbookNames.includes(state.wbSourceKey)) {
+      const anotherHostWb = state.hostWorldbookNames.find((n) => n !== state.wbTargetName);
+      state.wbSourceKey = anotherHostWb || state.hostWorldbookNames[0] || '';
+    }
+  } else if (!state.wbSourceKey || !state.externalFiles.has(state.wbSourceKey)) {
+    if (extWbs.length > 0) {
+      state.wbSourceKey = extWbs[0].id;
+    } else {
+      state.wbSourceType = 'host';
+      const anotherHostWb = state.hostWorldbookNames.find((n) => n !== state.wbTargetName);
+      state.wbSourceKey = anotherHostWb || state.hostWorldbookNames[0] || '';
+    }
+  }
+
   if (!state.wbNewNameDirty) {
     if (state.wbTargetName && state.wbTargetName !== '__NEW_BLANK__') {
       state.wbNewName = `${state.wbTargetName}_缝合`;
@@ -2120,6 +2523,9 @@ function getActiveWorldbookSourceTitle() {
 }
 
 async function ensureActiveResourcesHydrated() {
+  await fetchHostWorldbookListFromApi();
+  syncDefaultSelections();
+
   const tasks = [];
   if (state.presetSourceType === 'host' && state.presetSourceKey) {
     tasks.push(hydrateHostOpenAiPresetIfNeeded(state.presetSourceKey));
@@ -2132,18 +2538,28 @@ async function ensureActiveResourcesHydrated() {
     state.wbSourceKey &&
     !state.loadedHostWorldbooks.has(state.wbSourceKey)
   ) {
-    tasks.push(readHostWorldbook(state.wbSourceKey).catch((e) => console.warn(e)));
+    tasks.push(
+      readHostWorldbook(state.wbSourceKey).catch((e) => {
+        console.warn(`[${MODULE_ID}] 加载源世界书 "${state.wbSourceKey}" 失败:`, e);
+      })
+    );
   }
   if (
     state.wbTargetName &&
     state.wbTargetName !== '__NEW_BLANK__' &&
     !state.loadedHostWorldbooks.has(state.wbTargetName)
   ) {
-    tasks.push(readHostWorldbook(state.wbTargetName).catch((e) => console.warn(e)));
+    tasks.push(
+      readHostWorldbook(state.wbTargetName).catch((e) => {
+        console.warn(`[${MODULE_ID}] 加载目标世界书 "${state.wbTargetName}" 失败:`, e);
+      })
+    );
   }
   if (tasks.length > 0) {
     await Promise.all(tasks);
   }
+  resetPresetDraftFromHost(false);
+  resetWbDraftFromHost(false);
 }
 
 function getFilteredPresetSourceItems() {
@@ -2229,15 +2645,15 @@ function renderPresetSourcePaneHtml() {
   const hostOptions = state.hostPresetNames
     .map(
       (n) =>
-        `<option value="host::${escapeAttr(n)}" ${state.presetSourceType === 'host' && n === state.presetSourceKey ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' · 当前' : ''}</option>`
+        `<option value="host::${escapeAttr(n)}" ${state.presetSourceType === 'host' && n === state.presetSourceKey ? 'selected' : ''}>[酒馆预设] ${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' · 当前' : ''}</option>`
     )
     .join('');
 
   const combinedSourceOptions =
-    (extOptions ? `<optgroup label="本地打开的 JSON">${extOptions}</optgroup>` : '') +
     (hostOptions
-      ? `<optgroup label="酒馆内预设">${hostOptions}</optgroup>`
-      : '<option value="">暂无可用预设</option>');
+      ? `<optgroup label="酒馆内已安装预设（可直接互缝）">${hostOptions}</optgroup>`
+      : '<option value="">暂无酒馆内预设</option>') +
+    (extOptions ? `<optgroup label="本地打开的 JSON（免导入）">${extOptions}</optgroup>` : '');
 
   const listHtml =
     visibleItems.length === 0
@@ -2343,15 +2759,15 @@ function renderWorldbookSourcePaneHtml() {
   const hostOptions = state.hostWorldbookNames
     .map(
       (n) =>
-        `<option value="host::${escapeAttr(n)}" ${state.wbSourceType === 'host' && n === state.wbSourceKey ? 'selected' : ''}>${escapeHtml(n)}</option>`
+        `<option value="host::${escapeAttr(n)}" ${state.wbSourceType === 'host' && n === state.wbSourceKey ? 'selected' : ''}>[酒馆世界书] ${escapeHtml(n)}</option>`
     )
     .join('');
 
   const combinedSourceOptions =
-    (extOptions ? `<optgroup label="本地打开的 JSON">${extOptions}</optgroup>` : '') +
     (hostOptions
-      ? `<optgroup label="酒馆内世界书">${hostOptions}</optgroup>`
-      : '<option value="">暂无可用世界书</option>');
+      ? `<optgroup label="酒馆内已安装世界书（可直接互缝）">${hostOptions}</optgroup>`
+      : '<option value="">暂无酒馆内世界书</option>') +
+    (extOptions ? `<optgroup label="本地打开的 JSON / 角色卡（免导入）">${extOptions}</optgroup>` : '');
 
   const listHtml =
     visibleItems.length === 0
@@ -2846,11 +3262,6 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
             ${targetOptions}
           </select>
           ${
-            pendingLeftCount > 0
-              ? `<button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-accent" data-action="${fromPresetConvert ? 'stage-preset-into-wb' : 'stage-wb-into-wb'}">+ 插入 (${pendingLeftCount})</button>`
-              : ''
-          }
-          ${
             isBlankBase
               ? ''
               : `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.wbShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-wb-history-drawer">
@@ -3029,7 +3440,7 @@ function renderWorkbenchModal() {
           <div class="st-ps-col st-ps-col-right">${rightHtml}</div>
         </div>
 
-        <input id="st_ps_hidden_file_input" type="file" accept=".json,application/json" multiple hidden />
+        <input id="st_ps_hidden_file_input" type="file" accept=".json,.png,application/json,image/png" multiple hidden />
       </div>
     </div>
   `;
@@ -3087,7 +3498,12 @@ async function handleExternalJsonFilesSelected(fileList, expectedKind) {
 
   for (const file of Array.from(fileList)) {
     try {
-      const text = await file.text();
+      const isPng =
+        String(file.name || '').toLowerCase().endsWith('.png') ||
+        String(file.type || '').toLowerCase() === 'image/png';
+      const text = isPng
+        ? extractJsonTextFromPngBuffer(await file.arrayBuffer())
+        : await file.text();
       const info = parseExternalJsonPayload(file.name, text);
       const extId = `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       state.externalFiles.set(extId, {
@@ -3416,8 +3832,9 @@ function bindModalDelegatedEvents(modal) {
     if (action === 'refresh-host-lists') {
       state.loadedHostPresets.clear();
       state.loadedHostWorldbooks.clear();
+      state.hasFetchedWorldbookListFromApi = false;
       refreshHostPresetNames();
-      refreshHostWorldbookNames();
+      await fetchHostWorldbookListFromApi({ force: true });
       await ensureActiveResourcesHydrated();
       resetPresetDraftFromHost(true);
       resetWbDraftFromHost(true);
