@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.3.0';
+const CURRENT_EXT_VERSION = '1.3.1';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -174,7 +174,7 @@ const state = {
   insertPickerOpen: false,
   insertPickerSearch: '',
   insertPickerPending: null, // { mode: 'checked' | 'single', itemId?: string, uid?: number }
-  insertPickerIncludeMatchedRegexes: true,
+  insertPickerSelectedRegexIds: new Set(),
   justInsertedPresetIds: new Set(),
   justInsertedRegexIds: new Set(),
   justInsertedWbUids: new Set(),
@@ -3640,7 +3640,17 @@ function renderInsertPositionPickerPopoverHtml() {
   if (pendingItems.length === 0) return '';
 
   const toPreset = isUsingPresetTarget();
-  const companionRegexes = getPendingCompanionRegexesForInsertPicker(pendingItems);
+  const usingPresetSrc = isUsingPresetSource();
+  const allSourceRegexes =
+    toPreset && usingPresetSrc
+      ? extractPresetRegexInspectItems(getActivePresetSourceData())
+      : [];
+  const autoMatchedRegexes = getPendingCompanionRegexesForInsertPicker(pendingItems);
+  const autoMatchedIdSet = new Set(autoMatchedRegexes.map((r) => r.id));
+  const selectedRxCount = allSourceRegexes.filter((r) =>
+    state.insertPickerSelectedRegexIds.has(r.id)
+  ).length;
+
   const tgtSummary = getCurrentTargetSummary();
   const q = state.insertPickerSearch.trim().toLowerCase();
   const firstTitle = String(
@@ -3784,17 +3794,35 @@ function renderInsertPositionPickerPopoverHtml() {
                  data-input="insert-pos-picker-search" />
 
           ${
-            toPreset && companionRegexes.length > 0
-              ? `<label class="st-ps-regex-match-bar" title="勾选后将自动把这些配套预设正则一起缝进目标预设 B">
-                  <input type="checkbox"
-                         class="st-ps-cb"
-                         ${state.insertPickerIncludeMatchedRegexes ? 'checked' : ''}
-                         data-change="toggle-insert-picker-include-regexes" />
-                  <span class="st-ps-rx-tag">关联正则</span>
-                  <span class="st-ps-ellipsis" style="flex:1;">
-                    顺带缝入 ${companionRegexes.length} 条预设正则（${escapeHtml(companionRegexes.map((r) => r.scriptName).join('、'))}）
-                  </span>
-                </label>`
+            toPreset && allSourceRegexes.length > 0
+              ? `<div class="st-ps-regex-picker-box">
+                  <div class="st-ps-regex-picker-head">
+                    <span>可勾选要一起缝过来的预设正则（已选 ${selectedRxCount}/${allSourceRegexes.length}）</span>
+                    <div style="display:inline-flex;align-items:center;gap:8px;">
+                      <button type="button" class="st-ps-text-act" data-action="picker-select-all-regexes">全选</button>
+                      <button type="button" class="st-ps-text-act" data-action="picker-clear-all-regexes">不带正则</button>
+                    </div>
+                  </div>
+                  <div class="st-ps-regex-chip-list">
+                    ${allSourceRegexes
+                      .map((rx) => {
+                        const isSel = state.insertPickerSelectedRegexIds.has(rx.id);
+                        const isAuto = autoMatchedIdSet.has(rx.id);
+                        return `
+                          <button type="button"
+                                  class="st-ps-regex-chip ${isSel ? 'is-selected' : ''}"
+                                  data-action="toggle-picker-regex-chip"
+                                  data-regex-id="${escapeAttr(rx.id)}"
+                                  title="${escapeAttr(`查找：${rx.findRegex}`)}">
+                            <span class="st-ps-regex-chip-box">${isSel ? '✓' : ''}</span>
+                            <span class="st-ps-ellipsis">${escapeHtml(rx.scriptName)}</span>
+                            ${isAuto ? '<span class="st-ps-rx-tag is-link">关联</span>' : ''}
+                          </button>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                </div>`
               : ''
           }
         </div>
@@ -3957,6 +3985,21 @@ function renderPresetSourcePaneHtml() {
               : ''
           }
         </div>
+        ${
+          toPresetTarget && allSourceRegexes.length > 0
+            ? `<div class="st-ps-bar-row st-ps-nowrap-row">
+                <button type="button" class="st-ps-picker-tab ${state.presetSourceFilter === 'custom' ? 'is-active' : ''}" data-action="set-preset-filter" data-filter="custom">
+                  提示词+正则
+                </button>
+                <button type="button" class="st-ps-picker-tab ${state.presetSourceFilter === 'prompt_only' ? 'is-active' : ''}" data-action="set-preset-filter" data-filter="prompt_only">
+                  只选提示词
+                </button>
+                <button type="button" class="st-ps-picker-tab ${state.presetSourceFilter === 'regex_only' ? 'is-active' : ''}" data-action="set-preset-filter" data-filter="regex_only">
+                  只选正则 (${allSourceRegexes.length}${checkedRegexes.length ? ` · 已选${checkedRegexes.length}` : ''})
+                </button>
+              </div>`
+            : ''
+        }
       </div>
 
       <div class="st-ps-list" data-scroll-id="left-preset">
@@ -5070,7 +5113,8 @@ function openOrExecuteInsertPositionPicker(pendingSpec) {
 
   state.insertPickerOpen = true;
   state.insertPickerSearch = '';
-  state.insertPickerIncludeMatchedRegexes = true;
+  const initialCompanions = getPendingCompanionRegexesForInsertPicker(pendingItems);
+  state.insertPickerSelectedRegexIds = new Set(initialCompanions.map((r) => r.id));
   renderWorkbenchModal();
   const modal = document.getElementById('st_ps_workbench_modal');
   const searchInput = modal?.querySelector('[data-input="insert-pos-picker-search"]');
@@ -5126,12 +5170,15 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
     insertedCount = createdIds.length;
     state.justInsertedPresetIds = new Set(createdIds);
 
-    // 若勾选了「顺带缝入关联/已选正则」，把匹配的预设正则一并缝进目标预设 B
-    const companionRegexes = state.insertPickerIncludeMatchedRegexes
-      ? getPendingCompanionRegexesForInsertPicker(pendingItems)
+    // 按用户在弹窗中具体勾选的预设正则列表逐条缝入目标预设 B
+    const allSourceRegexes = usingPresetSrc
+      ? extractPresetRegexInspectItems(getActivePresetSourceData())
       : [];
-    if (companionRegexes.length > 0) {
-      const createdRxIds = insertRegexScriptsIntoPresetDraft(companionRegexes, {
+    const chosenRegexes = allSourceRegexes.filter((r) =>
+      state.insertPickerSelectedRegexIds.has(r.id)
+    );
+    if (chosenRegexes.length > 0) {
+      const createdRxIds = insertRegexScriptsIntoPresetDraft(chosenRegexes, {
         sourceName: sourceTitle,
         sourceKind: 'preset_regex',
       });
@@ -5189,8 +5236,8 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
   if (pendingMode === 'checked') {
     if (usingPresetSrc) {
       state.selectedPresetItemIds.clear();
-      if (state.insertPickerIncludeMatchedRegexes) {
-        state.selectedPresetRegexIds.clear();
+      for (const rxId of state.insertPickerSelectedRegexIds) {
+        state.selectedPresetRegexIds.delete(rxId);
       }
     } else {
       state.selectedWbItemUids.clear();
@@ -5567,6 +5614,32 @@ function bindModalDelegatedEvents(modal) {
       const targetVal = actionEl.getAttribute('data-target') || '__BOTTOM__';
       const posVal = actionEl.getAttribute('data-pos') || 'after';
       executeInsertAtPickedPosition(targetVal, posVal);
+      return;
+    }
+    if (action === 'toggle-picker-regex-chip') {
+      ev.stopPropagation();
+      const rxId = actionEl.getAttribute('data-regex-id');
+      if (!rxId) return;
+      if (state.insertPickerSelectedRegexIds.has(rxId)) {
+        state.insertPickerSelectedRegexIds.delete(rxId);
+      } else {
+        state.insertPickerSelectedRegexIds.add(rxId);
+      }
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'picker-select-all-regexes') {
+      ev.stopPropagation();
+      for (const rx of extractPresetRegexInspectItems(getActivePresetSourceData())) {
+        state.insertPickerSelectedRegexIds.add(rx.id);
+      }
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'picker-clear-all-regexes') {
+      ev.stopPropagation();
+      state.insertPickerSelectedRegexIds.clear();
+      renderWorkbenchModal();
       return;
     }
     if (action === 'backdrop-close') {
