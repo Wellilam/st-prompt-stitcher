@@ -6,24 +6,24 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.0.0';
+const CURRENT_EXT_VERSION = '1.1.0';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
 
 const BUILTIN_PRESET_SLOTS = Object.freeze({
   main: { label: 'Main 主提示词', isPureMarker: false },
-  worldInfoBefore: { label: '世界书 ↑ 角色前', isPureMarker: true },
+  worldInfoBefore: { label: '世界书 (角色前)', isPureMarker: true },
   personaDescription: { label: 'User 人设描述', isPureMarker: true },
   charDescription: { label: '角色设定描述', isPureMarker: true },
   charPersonality: { label: '角色性格', isPureMarker: true },
   scenario: { label: '场景设定', isPureMarker: true },
   enhanceDefinitions: { label: 'Enhance 增强定义', isPureMarker: false },
   nsfw: { label: 'Auxiliary 辅助提示词', isPureMarker: false },
-  worldInfoAfter: { label: '世界书 ↓ 角色后', isPureMarker: true },
+  worldInfoAfter: { label: '世界书 (角色后)', isPureMarker: true },
   dialogueExamples: { label: '示例对话', isPureMarker: true },
   chatHistory: { label: '聊天记录 (Chat History)', isPureMarker: true },
-  jailbreak: { label: '底部破限 (Post-History)', isPureMarker: false },
+  jailbreak: { label: '底部指令 (Post-History)', isPureMarker: false },
 });
 
 const DEFAULT_ORDER_IDENTIFIERS_100000 = Object.freeze([
@@ -55,48 +55,15 @@ const DEFAULT_ORDER_IDENTIFIERS_100001 = Object.freeze([
   'jailbreak',
 ]);
 
-const PRESET_ANCHORS = Object.freeze([
-  {
-    id: 'before_chatHistory',
-    label: '📍 插在【聊天记录】紧邻上方（文风 / 思维链 / 状态栏推荐）',
-    targetId: 'chatHistory',
-    position: 'before',
-  },
-  {
-    id: 'after_main',
-    label: '📍 插在【Main 主提示词】紧邻下方（全局总纲 / 前置规则推荐）',
-    targetId: 'main',
-    position: 'after',
-  },
-  {
-    id: 'before_worldInfoBefore',
-    label: '📍 插在【世界书 ↑ 角色前】紧邻上方',
-    targetId: 'worldInfoBefore',
-    position: 'before',
-  },
-  {
-    id: 'after_worldInfoAfter',
-    label: '📍 插在【世界书 ↓ 角色后】紧邻下方',
-    targetId: 'worldInfoAfter',
-    position: 'after',
-  },
-  {
-    id: 'after_jailbreak',
-    label: '📍 插在【底部破限 Post-History】末尾（防抢话 / 强效尾置推荐）',
-    targetId: 'jailbreak',
-    position: 'after',
-  },
-]);
-
 const WB_POSITION_LABELS = Object.freeze({
-  0: '角色定义前',
-  1: '角色定义后',
-  2: '作者注释前',
-  3: '作者注释后',
-  4: '@D 深度注入',
-  5: '示例对话前',
-  6: '示例对话后',
-  7: 'Outlet 插槽',
+  0: '角色前',
+  1: '角色后',
+  2: '注释前',
+  3: '注释后',
+  4: '@D 深度',
+  5: '示例前',
+  6: '示例后',
+  7: 'Outlet',
 });
 
 const WB_ROLE_TO_PRESET = Object.freeze({
@@ -130,16 +97,13 @@ const state = {
   convertDir: 'preset_to_wb', // 'preset_to_wb' | 'wb_to_preset'
   mobilePane: 'left', // 'left' | 'right'
 
-  // Cached host lists & loaded payloads
   hostPresetNames: [],
   hostWorldbookNames: [],
   loadedHostPresets: new Map(),
   loadedHostWorldbooks: new Map(),
-
-  // Session external files: Map<extId, { id, fileName, kind: 'preset'|'worldbook', presetData?, worldData?, sourceTitle }>
   externalFiles: new Map(),
 
-  // Source selection state (Preset source)
+  // 左侧预设素材状态
   presetSourceType: 'host', // 'host' | 'external'
   presetSourceKey: '',
   presetSourceFilter: 'custom', // 'custom' | 'with_builtin' | 'enabled' | 'all'
@@ -148,17 +112,21 @@ const state = {
   lastClickedPresetItemId: '',
   expandedPresetPreviewIds: new Set(),
 
-  // Target selection state (Preset target)
+  // 右侧目标预设草稿与任意条目定位状态
   presetTargetName: '',
-  presetAnchorId: 'before_chatHistory',
+  presetDraft: null, // { baseName, data, stagedMeta: Map<id, { sourceName, sourceKind, name }>, dirty: boolean }
+  presetAnchorTargetId: 'chatHistory', // '__TOP__' | '__BOTTOM__' | entry identifier
+  presetAnchorPos: 'before', // 'before' | 'after'
   presetDefaultEnable: true,
   presetAddSourcePrefix: false,
   presetSaveMode: 'save_as', // 'save_as' | 'overwrite'
   presetNewName: '',
   presetNewNameDirty: false,
   presetSwitchActiveAfterSave: true,
+  presetShowHistoryDrawer: false,
+  expandedTargetPresetIds: new Set(),
 
-  // Source selection state (Worldbook source)
+  // 左侧世界书素材状态
   wbSourceType: 'host', // 'host' | 'external'
   wbSourceKey: '',
   wbSourceFilter: 'all', // 'all' | 'constant' | 'keyword' | 'enabled'
@@ -167,29 +135,31 @@ const state = {
   lastClickedWbUid: null,
   expandedWbPreviewUids: new Set(),
 
-  // Target selection state (Worldbook target)
-  wbTargetName: '__NEW_BLANK__', // worldbook name or '__NEW_BLANK__'
+  // 右侧目标世界书草稿与任意条目定位状态
+  wbTargetName: '__NEW_BLANK__',
+  wbDraft: null, // { baseName, data, uidOrder: number[], stagedMeta: Map<uid, { sourceName, sourceKind, name }>, dirty: boolean }
+  wbAnchorTargetUid: '__BOTTOM__', // '__TOP__' | '__BOTTOM__' | number uid
+  wbAnchorPos: 'after', // 'before' | 'after'
   wbConflictStrategy: 'coexist', // 'coexist' | 'skip_same_title' | 'overwrite_same_title'
   wbAddSourcePrefix: false,
   wbSaveMode: 'save_as', // 'save_as' | 'overwrite'
   wbNewName: '',
   wbNewNameDirty: false,
+  wbShowHistoryDrawer: false,
+  expandedTargetWbUids: new Set(),
 
-  // Cross-conversion options
+  // 互转转换参数
   convToWbTriggerMode: 'constant', // 'constant' | 'keyword'
   convToWbDefaultKey: '',
   convToWbPositionMode: 'auto', // 'auto' | '0' | '1' | '4'
   convToWbDepth: 4,
-  convToWbSaveMode: 'new_wb', // 'new_wb' | 'append_wb'
-  convToWbTargetName: '',
-  convToWbNewName: '',
-  convToWbNewNameDirty: false,
-
   convToPresetPositionMode: 'auto', // 'auto' | 'relative' | 'depth'
   convToPresetDepth: 4,
-  convToPresetAnchorId: 'before_chatHistory',
 
-  // Update checker state
+  // 拖拽排序临时状态
+  dragContext: null, // { kind: 'preset'|'wb', id: string|number }
+
+  // 更新检测状态
   updateAvailable: false,
   updateDismissedThisSession: false,
   updateScopeGlobal: false,
@@ -198,7 +168,6 @@ const state = {
   updateCheckTimerId: null,
   hasShownAutoUpdateToast: false,
 
-  // Host modules
   hostWorldInfoModule: null,
   hostPopupModule: null,
   prevBackHandler: null,
@@ -335,10 +304,7 @@ function getRequestHeadersJson() {
   return { 'Content-Type': 'application/json' };
 }
 
-/**
- * 异步确认弹窗（兼容 TauriTavern Android/iOS/HarmonyOS WebView 禁用 window.confirm）
- */
-function confirmUserAction(title, messageHtml, { okText = '确认执行', cancelText = '取消', danger = false } = {}) {
+function confirmUserAction(title, messageHtml, { okText = '确认', cancelText = '取消', danger = false } = {}) {
   return new Promise((resolve) => {
     const existing = document.getElementById('st_ps_confirm_dialog');
     if (existing) existing.remove();
@@ -351,8 +317,8 @@ function confirmUserAction(title, messageHtml, { okText = '确认执行', cancel
         <div class="st-ps-dialog-title">${escapeHtml(title)}</div>
         <div class="st-ps-dialog-body">${messageHtml}</div>
         <div class="st-ps-dialog-actions">
-          <button type="button" class="menu_button interactable st-ps-btn-secondary" data-dialog-action="cancel">${escapeHtml(cancelText)}</button>
-          <button type="button" class="menu_button interactable ${danger ? 'st-ps-btn-danger' : 'st-ps-primary-btn'}" data-dialog-action="ok">${escapeHtml(okText)}</button>
+          <button type="button" class="menu_button interactable" data-dialog-action="cancel">${escapeHtml(cancelText)}</button>
+          <button type="button" class="menu_button interactable ${danger ? 'st-ps-btn-danger' : 'st-ps-btn-accent'}" data-dialog-action="ok">${escapeHtml(okText)}</button>
         </div>
       </div>
     `;
@@ -421,7 +387,7 @@ function sanitizeFileStem(raw, fallback = '未命名') {
 }
 
 /* ============================================================================
- * 宿主预设与世界书无损读写层
+ * 宿主预设与世界书读写层
  * ========================================================================== */
 
 function getOpenAiPresetManager() {
@@ -487,7 +453,7 @@ function readHostOpenAiPreset(name) {
       const knownNames = pm.getAllPresets?.();
       const maybeExists = !Array.isArray(knownNames) || knownNames.includes(target);
       let raw = maybeExists ? pm.getCompletionPresetByName?.(target) : null;
-      if (!raw) {
+      if (!raw && maybeExists) {
         const { presets, preset_names } = pm.getPresetList?.('openai') || {};
         if (Array.isArray(presets) && preset_names) {
           const idx = Array.isArray(preset_names)
@@ -520,7 +486,6 @@ async function hydrateHostOpenAiPresetIfNeeded(name) {
   const syncHit = readHostOpenAiPreset(target);
   if (syncHit) return syncHit;
 
-  // 兼容 Luker 按需懒加载预设接口 (/api/presets/get)
   try {
     const resp = await fetch(
       `/api/presets/get?apiId=openai&name=${encodeURIComponent(target)}`,
@@ -679,7 +644,6 @@ async function saveHostWorldbook(targetName, worldData) {
 
   state.loadedHostWorldbooks.set(cleanName, deepClone(normalized));
 
-  // 刷新酒馆原生世界书下拉列表，确保新另存的世界书立即可见可选
   try {
     await probeHostModules();
     if (typeof ctx.updateWorldInfoList === 'function') {
@@ -699,7 +663,7 @@ async function saveHostWorldbook(targetName, worldData) {
 }
 
 /* ============================================================================
- * 数据结构校验、双源解析与缝合互转核心算法
+ * 预设与世界书结构规范化 + 任意条目前后插入与草稿工作区引擎
  * ========================================================================== */
 
 function isPureMarkerPrompt(promptObj) {
@@ -731,7 +695,6 @@ function ensureValidOpenAiPresetStructure(presetData) {
     next.prompts = [];
   }
 
-  // 确保基础内置路标存在于 prompts 定义中（若底板是精简 JSON 则自动补齐必要路标定义）
   const existingIds = new Set(next.prompts.map((p) => String(p?.identifier || '')).filter(Boolean));
   for (const [slotId, meta] of Object.entries(BUILTIN_PRESET_SLOTS)) {
     if (!existingIds.has(slotId)) {
@@ -788,9 +751,6 @@ function ensureValidOpenAiPresetStructure(presetData) {
   return next;
 }
 
-/**
- * 提取预设中的可视化有序模块列表（按 prompt_order 排序，末尾附上未入序孤儿模块）
- */
 function extractPresetInspectItems(presetData) {
   if (!presetData || typeof presetData !== 'object') return [];
   const prompts = Array.isArray(presetData.prompts) ? presetData.prompts : [];
@@ -867,59 +827,128 @@ function generateUniquePresetIdentifier(existingIdsSet, index = 0) {
   return candidate;
 }
 
-function insertOrderEntriesAtAnchor(orderArray, newOrderItems, anchorId) {
-  const anchor = PRESET_ANCHORS.find((a) => a.id === anchorId) || PRESET_ANCHORS[0];
+/**
+ * 支持精确按目标预设任意条目 identifier 的「之前 (before) / 之后 (after)」插入，
+ * 若某个角色独立顺序桶不含该自定义条目，按其在主顺序表中的最近邻居自动定位。
+ */
+function insertOrderEntriesRelativeToEntry(
+  orderArray,
+  newOrderItems,
+  anchorTargetId,
+  anchorPos,
+  referencePrimaryOrder = []
+) {
   const nextOrder = Array.isArray(orderArray) ? [...orderArray] : [];
   const existingSet = new Set(nextOrder.map((o) => String(o?.identifier || '')));
-  const filteredToInsert = newOrderItems.filter((item) => !existingSet.has(item.identifier));
-  if (filteredToInsert.length === 0) return nextOrder;
+  const filtered = newOrderItems.filter((item) => !existingSet.has(item.identifier));
+  if (filtered.length === 0) return nextOrder;
 
-  const targetIdx = nextOrder.findIndex((o) => String(o?.identifier || '') === anchor.targetId);
-  if (targetIdx >= 0) {
-    const spliceAt = anchor.position === 'after' ? targetIdx + 1 : targetIdx;
-    nextOrder.splice(spliceAt, 0, ...filteredToInsert);
+  if (anchorTargetId === '__TOP__') {
+    nextOrder.unshift(...filtered);
+    return nextOrder;
+  }
+  if (anchorTargetId === '__BOTTOM__' || !anchorTargetId) {
+    nextOrder.push(...filtered);
     return nextOrder;
   }
 
-  // 若某个自定义桶缺少该路标，按语义兜底插入，绝不漏进 prompt_order
-  if (anchor.id === 'after_main' || anchor.id === 'before_worldInfoBefore') {
-    nextOrder.unshift(...filteredToInsert);
-  } else if (anchor.id === 'before_chatHistory') {
-    const jbIdx = nextOrder.findIndex((o) => o?.identifier === 'jailbreak');
-    if (jbIdx >= 0) {
-      nextOrder.splice(jbIdx, 0, ...filteredToInsert);
-    } else {
-      nextOrder.push(...filteredToInsert);
-    }
-  } else {
-    nextOrder.push(...filteredToInsert);
+  const directIdx = nextOrder.findIndex((o) => String(o?.identifier || '') === anchorTargetId);
+  if (directIdx >= 0) {
+    const spliceAt = anchorPos === 'after' ? directIdx + 1 : directIdx;
+    nextOrder.splice(spliceAt, 0, ...filtered);
+    return nextOrder;
   }
+
+  // 在主参考桶中向后寻找第一个也存在于当前桶的邻居条目
+  const refIdx = referencePrimaryOrder.findIndex(
+    (o) => String(o?.identifier || '') === anchorTargetId
+  );
+  if (refIdx >= 0) {
+    const startSearch = anchorPos === 'after' ? refIdx + 1 : refIdx;
+    for (let i = startSearch; i < referencePrimaryOrder.length; i += 1) {
+      const neighborId = String(referencePrimaryOrder[i]?.identifier || '');
+      const hitIdx = nextOrder.findIndex((o) => String(o?.identifier || '') === neighborId);
+      if (hitIdx >= 0) {
+        nextOrder.splice(hitIdx, 0, ...filtered);
+        return nextOrder;
+      }
+    }
+  }
+
+  const chatHistIdx = nextOrder.findIndex((o) => o?.identifier === 'chatHistory');
+  if (chatHistIdx >= 0) {
+    nextOrder.splice(chatHistIdx, 0, ...filtered);
+    return nextOrder;
+  }
+  nextOrder.push(...filtered);
   return nextOrder;
 }
 
-/**
- * 将挑选的模块缝入目标预设副本，并返回 { nextPreset, createdIds, createdNames }
- */
-function stitchItemsIntoPresetData(
-  basePresetData,
-  selectedModules,
-  { anchorId = 'before_chatHistory', defaultEnable = true, sourceName = '', addSourcePrefix = false } = {}
+function resetPresetDraftFromHost(force = false) {
+  const targetName = state.presetTargetName;
+  if (!targetName) {
+    state.presetDraft = null;
+    return;
+  }
+  if (!force && state.presetDraft && state.presetDraft.baseName === targetName) {
+    return;
+  }
+  const hostData = readHostOpenAiPreset(targetName);
+  if (!hostData) {
+    state.presetDraft = null;
+    return;
+  }
+  const normalized = ensureValidOpenAiPresetStructure(deepClone(hostData));
+  state.presetDraft = {
+    baseName: targetName,
+    data: normalized,
+    stagedMeta: new Map(),
+    dirty: false,
+  };
+
+  // 确保锚点条目存在于当前底板中，默认定位在 chatHistory 之前
+  const orderedIds = extractPresetInspectItems(normalized)
+    .filter((x) => x.inOrder)
+    .map((x) => x.identifier);
+  if (
+    state.presetAnchorTargetId !== '__TOP__' &&
+    state.presetAnchorTargetId !== '__BOTTOM__' &&
+    !orderedIds.includes(state.presetAnchorTargetId)
+  ) {
+    if (orderedIds.includes('chatHistory')) {
+      state.presetAnchorTargetId = 'chatHistory';
+      state.presetAnchorPos = 'before';
+    } else {
+      state.presetAnchorTargetId = orderedIds[orderedIds.length - 1] || '__BOTTOM__';
+      state.presetAnchorPos = 'after';
+    }
+  }
+}
+
+function insertModulesIntoPresetDraft(
+  modulesToInsert,
+  { sourceName = '外部素材', sourceKind = 'preset' } = {}
 ) {
-  const nextPreset = ensureValidOpenAiPresetStructure(deepClone(basePresetData || {}));
+  resetPresetDraftFromHost(false);
+  if (!state.presetDraft || !Array.isArray(modulesToInsert) || modulesToInsert.length === 0) {
+    return [];
+  }
+
+  const draftData = state.presetDraft.data;
+  const referencePrimaryOrder = deepClone(getPrimaryOrderListFromPreset(draftData) || []);
   const existingIds = new Set(
-    nextPreset.prompts.map((p) => String(p?.identifier || '')).filter(Boolean)
+    draftData.prompts.map((p) => String(p?.identifier || '')).filter(Boolean)
   );
 
   const createdIds = [];
-  const createdNames = [];
   const orderEntries = [];
-  const cleanSourceLabel = String(sourceName || '外部素材').trim();
+  const cleanSource = String(sourceName || '外部素材').trim();
 
-  selectedModules.forEach((mod, idx) => {
+  modulesToInsert.forEach((mod, idx) => {
     const newId = generateUniquePresetIdentifier(existingIds, idx);
     const rawTitle = String(mod.name || mod.identifier || `模块_${idx + 1}`).trim();
-    const prefix = addSourcePrefix && cleanSourceLabel ? `[来自:${cleanSourceLabel}] ` : '';
-    const finalName = rawTitle.startsWith('[来自:') ? rawTitle : `${prefix}${rawTitle}`;
+    const prefix = state.presetAddSourcePrefix && cleanSource ? `[${cleanSource}] ` : '';
+    const finalName = rawTitle.startsWith(`[${cleanSource}]`) ? rawTitle : `${prefix}${rawTitle}`;
     const role = ['system', 'user', 'assistant'].includes(String(mod.role || '').toLowerCase())
       ? String(mod.role).toLowerCase()
       : 'system';
@@ -931,8 +960,7 @@ function stitchItemsIntoPresetData(
       ? Number(mod.injectionOrder ?? mod.injection_order)
       : 100;
 
-    // 关键保障：system_prompt 与 marker 必须强制为 false，否则 SillyTavern openai.js 会将其过滤隐藏
-    const newPromptBlock = {
+    draftData.prompts.push({
       identifier: newId,
       name: finalName,
       system_prompt: false,
@@ -946,22 +974,118 @@ function stitchItemsIntoPresetData(
         ? deepClone(mod.raw.injection_trigger)
         : [],
       forbid_overrides: Boolean(mod.forbidOverrides ?? mod.raw?.forbid_overrides ?? false),
-    };
+    });
 
-    nextPreset.prompts.push(newPromptBlock);
-    const enabled = defaultEnable ? true : Boolean(mod.enabled);
+    const enabled = state.presetDefaultEnable ? true : Boolean(mod.enabled);
     orderEntries.push({ identifier: newId, enabled });
     createdIds.push(newId);
-    createdNames.push(finalName);
+    state.presetDraft.stagedMeta.set(newId, {
+      sourceName: cleanSource,
+      sourceKind,
+      name: finalName,
+    });
   });
 
-  // 同步写入全部 prompt_order 桶（100000、100001 及任何角色独立顺序桶）
-  nextPreset.prompt_order = nextPreset.prompt_order.map((bucket) => ({
+  draftData.prompt_order = draftData.prompt_order.map((bucket) => ({
     ...bucket,
-    order: insertOrderEntriesAtAnchor(bucket?.order || [], deepClone(orderEntries), anchorId),
+    order: insertOrderEntriesRelativeToEntry(
+      bucket?.order || [],
+      deepClone(orderEntries),
+      state.presetAnchorTargetId,
+      state.presetAnchorPos,
+      referencePrimaryOrder
+    ),
   }));
 
-  return { nextPreset, createdIds, createdNames };
+  // 连续点击单条插入时，让锚点顺移到刚插入末尾项之后，保持正序追加
+  if (createdIds.length > 0 && state.presetAnchorPos === 'after') {
+    state.presetAnchorTargetId = createdIds[createdIds.length - 1];
+  }
+
+  state.presetDraft.dirty = true;
+  return createdIds;
+}
+
+function reorderPresetDraftEntry(sourceId, targetId, pos = 'before') {
+  if (!state.presetDraft || !sourceId || !targetId || sourceId === targetId) return;
+  const draftData = state.presetDraft.data;
+
+  // 若目标项不在某个顺序桶内，先将该无序孤儿项加入顺序桶
+  for (const bucket of draftData.prompt_order) {
+    if (!Array.isArray(bucket?.order)) continue;
+    const fromIdx = bucket.order.findIndex((o) => String(o?.identifier || '') === sourceId);
+    let movedItem = { identifier: sourceId, enabled: true };
+    if (fromIdx >= 0) {
+      [movedItem] = bucket.order.splice(fromIdx, 1);
+    }
+    if (targetId === '__TOP__') {
+      bucket.order.unshift(movedItem);
+      continue;
+    }
+    if (targetId === '__BOTTOM__') {
+      bucket.order.push(movedItem);
+      continue;
+    }
+    const toIdx = bucket.order.findIndex((o) => String(o?.identifier || '') === targetId);
+    if (toIdx >= 0) {
+      bucket.order.splice(pos === 'after' ? toIdx + 1 : toIdx, 0, movedItem);
+    } else {
+      bucket.order.push(movedItem);
+    }
+  }
+  state.presetDraft.dirty = true;
+}
+
+function stepMovePresetDraftEntry(itemId, direction) {
+  if (!state.presetDraft || !itemId) return;
+  const draftData = state.presetDraft.data;
+  for (const bucket of draftData.prompt_order) {
+    if (!Array.isArray(bucket?.order)) continue;
+    const idx = bucket.order.findIndex((o) => String(o?.identifier || '') === itemId);
+    if (idx < 0) continue;
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= bucket.order.length) continue;
+    const tmp = bucket.order[idx];
+    bucket.order[idx] = bucket.order[swapIdx];
+    bucket.order[swapIdx] = tmp;
+  }
+  state.presetDraft.dirty = true;
+}
+
+function togglePresetDraftEntryEnabled(itemId) {
+  if (!state.presetDraft || !itemId) return;
+  const primary = getPrimaryOrderListFromPreset(state.presetDraft.data) || [];
+  const cur = primary.find((o) => String(o?.identifier || '') === itemId);
+  const nextVal = cur ? !cur.enabled : true;
+
+  for (const bucket of state.presetDraft.data.prompt_order) {
+    if (!Array.isArray(bucket?.order)) continue;
+    const entry = bucket.order.find((o) => String(o?.identifier || '') === itemId);
+    if (entry) entry.enabled = nextVal;
+    else bucket.order.push({ identifier: itemId, enabled: nextVal });
+  }
+  state.presetDraft.dirty = true;
+}
+
+function deletePresetDraftEntry(itemId) {
+  if (!state.presetDraft || !itemId) return;
+  const draftData = state.presetDraft.data;
+  const target = draftData.prompts.find((p) => String(p?.identifier || '') === itemId);
+  if (!target || isBuiltinSystemPrompt(target)) return;
+
+  draftData.prompts = draftData.prompts.filter((p) => String(p?.identifier || '') !== itemId);
+  for (const bucket of draftData.prompt_order) {
+    if (Array.isArray(bucket?.order)) {
+      bucket.order = bucket.order.filter((o) => String(o?.identifier || '') !== itemId);
+    }
+  }
+  state.presetDraft.stagedMeta.delete(itemId);
+  state.expandedTargetPresetIds.delete(itemId);
+  if (state.presetAnchorTargetId === itemId) {
+    state.presetAnchorTargetId = 'chatHistory';
+    state.presetAnchorPos = 'before';
+  }
+  state.presetDraft.dirty = true;
 }
 
 function unstitchBatchFromPresetData(presetData, itemIdsToRemove) {
@@ -984,7 +1108,7 @@ function unstitchBatchFromPresetData(presetData, itemIdsToRemove) {
 }
 
 /* ============================================================================
- * 世界书与角色卡内嵌书解析、查重与缝合算法
+ * 世界书规范化、任意条目前后插入与草稿工作区引擎
  * ========================================================================== */
 
 function normalizePositionNumberFromAny(rawPos, extPos) {
@@ -1009,7 +1133,7 @@ function normalizeStringArray(val) {
   }
   if (typeof val === 'string' && val.trim()) {
     return val
-      .split(',')
+      .split(/[,，]/)
       .map((k) => k.trim())
       .filter(Boolean);
   }
@@ -1027,7 +1151,8 @@ function normalizeSingleWorldbookEntry(rawEntry, fallbackUid = 0) {
   const comment = String(r.comment ?? r.name ?? '').trim();
   const content = String(r.content ?? '');
   const constant = Boolean(r.constant);
-  const disable = r.disable !== undefined ? Boolean(r.disable) : r.enabled !== undefined ? !r.enabled : false;
+  const disable =
+    r.disable !== undefined ? Boolean(r.disable) : r.enabled !== undefined ? !r.enabled : false;
   const order = Number.isFinite(Number(r.order ?? r.insertion_order))
     ? Number(r.order ?? r.insertion_order)
     : 100;
@@ -1038,9 +1163,10 @@ function normalizeSingleWorldbookEntry(rawEntry, fallbackUid = 0) {
   const role = [0, 1, 2].includes(Number(r.role ?? ext.role))
     ? Number(r.role ?? ext.role)
     : 0;
-  const uid = Number.isInteger(Number(r.uid ?? r.id)) && Number(r.uid ?? r.id) >= 0
-    ? Number(r.uid ?? r.id)
-    : fallbackUid;
+  const uid =
+    Number.isInteger(Number(r.uid ?? r.id)) && Number(r.uid ?? r.id) >= 0
+      ? Number(r.uid ?? r.id)
+      : fallbackUid;
 
   return {
     uid,
@@ -1135,31 +1261,50 @@ function ensureValidWorldbookObject(rawObj) {
   return { entries: entriesOut };
 }
 
-function extractWorldbookInspectItems(worldData) {
+function mapWorldEntryToInspectItem(entry) {
+  return {
+    uid: entry.uid,
+    title: String(entry.comment || entry.key?.[0] || `条目 #${entry.uid}`),
+    comment: String(entry.comment || ''),
+    keys: Array.isArray(entry.key) ? entry.key : [],
+    secondaryKeys: Array.isArray(entry.keysecondary) ? entry.keysecondary : [],
+    content: String(entry.content || ''),
+    charCount: String(entry.content || '').length,
+    constant: Boolean(entry.constant),
+    enabled: !entry.disable,
+    position: Number(entry.position ?? 0),
+    depth: Number(entry.depth ?? 4),
+    order: Number(entry.order ?? 100),
+    role: Number(entry.role ?? 0),
+    raw: entry,
+  };
+}
+
+function extractWorldbookInspectItems(worldData, customUidOrder = null) {
   const norm = ensureValidWorldbookObject(worldData || {});
+  if (Array.isArray(customUidOrder) && customUidOrder.length > 0) {
+    const out = [];
+    const seen = new Set();
+    for (const u of customUidOrder) {
+      const e = norm.entries[String(u)];
+      if (!e || seen.has(e.uid)) continue;
+      seen.add(e.uid);
+      out.push(mapWorldEntryToInspectItem(e));
+    }
+    for (const e of Object.values(norm.entries)) {
+      if (!seen.has(e.uid)) out.push(mapWorldEntryToInspectItem(e));
+    }
+    return out;
+  }
+
   return Object.values(norm.entries)
     .sort((a, b) => Number(a.order ?? 100) - Number(b.order ?? 100) || a.uid - b.uid)
-    .map((entry) => ({
-      uid: entry.uid,
-      title: String(entry.comment || entry.key?.[0] || `条目 #${entry.uid}`),
-      comment: String(entry.comment || ''),
-      keys: Array.isArray(entry.key) ? entry.key : [],
-      secondaryKeys: Array.isArray(entry.keysecondary) ? entry.keysecondary : [],
-      content: String(entry.content || ''),
-      charCount: String(entry.content || '').length,
-      constant: Boolean(entry.constant),
-      enabled: !entry.disable,
-      position: Number(entry.position ?? 0),
-      depth: Number(entry.depth ?? 4),
-      order: Number(entry.order ?? 100),
-      role: Number(entry.role ?? 0),
-      raw: entry,
-    }));
+    .map(mapWorldEntryToInspectItem);
 }
 
 function stripProvenanceTitlePrefix(title) {
   return String(title || '')
-    .replace(/^\[来自:[^\]]+\]\s*/u, '')
+    .replace(/^\[(?:来自:)?[^\]]+\]\s*/u, '')
     .trim();
 }
 
@@ -1170,9 +1315,7 @@ function analyzeWorldbookCollisions(selectedSourceEntries, targetWorldData) {
 
   for (const t of targetItems) {
     const cleanTitle = stripProvenanceTitlePrefix(t.comment).toLowerCase();
-    if (cleanTitle) {
-      targetTitleMap.set(cleanTitle, t);
-    }
+    if (cleanTitle) targetTitleMap.set(cleanTitle, t);
     for (const k of t.keys) {
       const ck = k.trim().toLowerCase();
       if (ck) targetKeySet.add(ck);
@@ -1198,110 +1341,211 @@ function analyzeWorldbookCollisions(selectedSourceEntries, targetWorldData) {
     });
   }
 
-  return {
-    sameTitleCount,
-    overlappingKeyCount,
-    byUid,
-  };
+  return { sameTitleCount, overlappingKeyCount, byUid };
 }
 
-function stitchEntriesIntoWorldbookData(
-  baseWorldData,
-  selectedEntries,
-  {
-    conflictStrategy = 'coexist',
-    sourceName = '',
-    addSourcePrefix = false,
-    batchId = '',
-  } = {}
+function syncWbDraftOrdersFromUidOrder() {
+  if (!state.wbDraft) return;
+  const entries = state.wbDraft.data.entries;
+  state.wbDraft.uidOrder.forEach((uid, idx) => {
+    const e = entries[String(uid)];
+    if (e) {
+      e.order = (idx + 1) * 10;
+    }
+  });
+}
+
+function resetWbDraftFromHost(force = false) {
+  const targetName = state.wbTargetName || '__NEW_BLANK__';
+  if (!force && state.wbDraft && state.wbDraft.baseName === targetName) {
+    return;
+  }
+  const baseRaw =
+    targetName === '__NEW_BLANK__'
+      ? { entries: {} }
+      : state.loadedHostWorldbooks.get(targetName) || { entries: {} };
+  const normalized = ensureValidWorldbookObject(deepClone(baseRaw));
+  const sortedItems = extractWorldbookInspectItems(normalized);
+  const uidOrder = sortedItems.map((x) => x.uid);
+
+  state.wbDraft = {
+    baseName: targetName,
+    data: normalized,
+    uidOrder,
+    stagedMeta: new Map(),
+    dirty: false,
+  };
+
+  if (
+    state.wbAnchorTargetUid !== '__TOP__' &&
+    state.wbAnchorTargetUid !== '__BOTTOM__' &&
+    !uidOrder.includes(Number(state.wbAnchorTargetUid))
+  ) {
+    state.wbAnchorTargetUid = uidOrder.length > 0 ? uidOrder[uidOrder.length - 1] : '__BOTTOM__';
+    state.wbAnchorPos = 'after';
+  }
+}
+
+function insertEntriesIntoWbDraft(
+  entriesToInsert,
+  { sourceName = '外部世界书', sourceKind = 'worldbook' } = {}
 ) {
-  const nextWorld = ensureValidWorldbookObject(deepClone(baseWorldData || { entries: {} }));
-  const usedUids = new Set(
-    Object.values(nextWorld.entries).map((e) => Number(e.uid)).filter(Number.isInteger)
-  );
+  resetWbDraftFromHost(false);
+  if (!state.wbDraft || !Array.isArray(entriesToInsert) || entriesToInsert.length === 0) {
+    return { createdUids: [], skippedCount: 0, overwrittenCount: 0 };
+  }
+
+  const draft = state.wbDraft;
+  const entriesObj = draft.data.entries;
+  const usedUids = new Set(Object.values(entriesObj).map((e) => Number(e.uid)).filter(Number.isInteger));
   const allocNextUid = () => {
     let u = 0;
-    while (usedUids.has(u) || Object.hasOwn(nextWorld.entries, String(u))) {
-      u += 1;
-    }
+    while (usedUids.has(u) || Object.hasOwn(entriesObj, String(u))) u += 1;
     usedUids.add(u);
     return u;
   };
 
   const existingByTitle = new Map();
-  for (const e of Object.values(nextWorld.entries)) {
+  for (const e of Object.values(entriesObj)) {
     const ct = stripProvenanceTitlePrefix(e.comment).toLowerCase();
-    if (ct && !existingByTitle.has(ct)) {
-      existingByTitle.set(ct, e);
-    }
+    if (ct && !existingByTitle.has(ct)) existingByTitle.set(ct, e);
   }
 
   const createdUids = [];
-  const createdNames = [];
+  const newlyPlacedUids = [];
   let skippedCount = 0;
   let overwrittenCount = 0;
   const cleanSource = String(sourceName || '外部世界书').trim();
 
-  for (const src of selectedEntries) {
+  for (const src of entriesToInsert) {
     const rawEntry = deepClone(src.raw || src);
     const baseTitle = String(rawEntry.comment || src.title || '').trim();
     const normTitle = stripProvenanceTitlePrefix(baseTitle).toLowerCase();
     const matchedTarget = normTitle ? existingByTitle.get(normTitle) : null;
 
-    if (matchedTarget && conflictStrategy === 'skip_same_title') {
+    if (matchedTarget && state.wbConflictStrategy === 'skip_same_title') {
       skippedCount += 1;
       continue;
     }
 
-    const prefix = addSourcePrefix && cleanSource ? `[来自:${cleanSource}] ` : '';
-    const finalComment = baseTitle.startsWith('[来自:') ? baseTitle : `${prefix}${baseTitle}`;
+    const prefix = state.wbAddSourcePrefix && cleanSource ? `[${cleanSource}] ` : '';
+    const finalComment = baseTitle.startsWith(`[${cleanSource}]`)
+      ? baseTitle
+      : `${prefix}${baseTitle}`;
 
-    if (matchedTarget && conflictStrategy === 'overwrite_same_title') {
+    if (matchedTarget && state.wbConflictStrategy === 'overwrite_same_title') {
       const keepUid = matchedTarget.uid;
       const updated = normalizeSingleWorldbookEntry(
-        {
-          ...rawEntry,
-          uid: keepUid,
-          comment: finalComment,
-        },
+        { ...rawEntry, uid: keepUid, comment: finalComment },
         keepUid
       );
-      updated.extensions = {
-        ...(updated.extensions || {}),
-        st_prompt_stitcher: { batchId, sourceName: cleanSource },
-      };
-      nextWorld.entries[String(keepUid)] = updated;
+      entriesObj[String(keepUid)] = updated;
       overwrittenCount += 1;
       createdUids.push(keepUid);
-      createdNames.push(finalComment || `条目 #${keepUid}`);
+      draft.stagedMeta.set(keepUid, {
+        sourceName: cleanSource,
+        sourceKind,
+        name: finalComment || `条目 #${keepUid}`,
+      });
       continue;
     }
 
     const newUid = allocNextUid();
     const freshEntry = normalizeSingleWorldbookEntry(
-      {
-        ...rawEntry,
-        uid: newUid,
-        comment: finalComment,
-      },
+      { ...rawEntry, uid: newUid, comment: finalComment },
       newUid
     );
-    freshEntry.extensions = {
-      ...(freshEntry.extensions || {}),
-      st_prompt_stitcher: { batchId, sourceName: cleanSource },
-    };
-    nextWorld.entries[String(newUid)] = freshEntry;
+    entriesObj[String(newUid)] = freshEntry;
     createdUids.push(newUid);
-    createdNames.push(finalComment || `条目 #${newUid}`);
+    newlyPlacedUids.push(newUid);
+    draft.stagedMeta.set(newUid, {
+      sourceName: cleanSource,
+      sourceKind,
+      name: finalComment || `条目 #${newUid}`,
+    });
   }
 
-  return {
-    nextWorld,
-    createdUids,
-    createdNames,
-    skippedCount,
-    overwrittenCount,
-  };
+  if (newlyPlacedUids.length > 0) {
+    if (state.wbAnchorTargetUid === '__TOP__') {
+      draft.uidOrder.unshift(...newlyPlacedUids);
+    } else if (state.wbAnchorTargetUid === '__BOTTOM__') {
+      draft.uidOrder.push(...newlyPlacedUids);
+    } else {
+      const anchorUid = Number(state.wbAnchorTargetUid);
+      const idx = draft.uidOrder.indexOf(anchorUid);
+      if (idx >= 0) {
+        const spliceAt = state.wbAnchorPos === 'after' ? idx + 1 : idx;
+        draft.uidOrder.splice(spliceAt, 0, ...newlyPlacedUids);
+      } else {
+        draft.uidOrder.push(...newlyPlacedUids);
+      }
+    }
+    syncWbDraftOrdersFromUidOrder();
+
+    if (state.wbAnchorPos === 'after') {
+      state.wbAnchorTargetUid = newlyPlacedUids[newlyPlacedUids.length - 1];
+    }
+  }
+
+  if (createdUids.length > 0) {
+    draft.dirty = true;
+  }
+  return { createdUids, skippedCount, overwrittenCount };
+}
+
+function reorderWbDraftEntry(sourceUid, targetUid, pos = 'before') {
+  if (!state.wbDraft) return;
+  const sUid = Number(sourceUid);
+  if (!Number.isInteger(sUid)) return;
+  const order = state.wbDraft.uidOrder;
+  const fromIdx = order.indexOf(sUid);
+  if (fromIdx < 0) return;
+  if (Number(targetUid) === sUid) return;
+
+  order.splice(fromIdx, 1);
+  if (targetUid === '__TOP__') {
+    order.unshift(sUid);
+  } else if (targetUid === '__BOTTOM__') {
+    order.push(sUid);
+  } else {
+    const tUid = Number(targetUid);
+    const toIdx = order.indexOf(tUid);
+    if (toIdx >= 0) {
+      order.splice(pos === 'after' ? toIdx + 1 : toIdx, 0, sUid);
+    } else {
+      order.push(sUid);
+    }
+  }
+  syncWbDraftOrdersFromUidOrder();
+  state.wbDraft.dirty = true;
+}
+
+function stepMoveWbDraftEntry(uid, direction) {
+  if (!state.wbDraft) return;
+  const order = state.wbDraft.uidOrder;
+  const idx = order.indexOf(Number(uid));
+  if (idx < 0) return;
+  const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= order.length) return;
+  const tmp = order[idx];
+  order[idx] = order[swapIdx];
+  order[swapIdx] = tmp;
+  syncWbDraftOrdersFromUidOrder();
+  state.wbDraft.dirty = true;
+}
+
+function deleteWbDraftEntry(uid) {
+  if (!state.wbDraft) return;
+  const u = Number(uid);
+  delete state.wbDraft.data.entries[String(u)];
+  state.wbDraft.uidOrder = state.wbDraft.uidOrder.filter((x) => x !== u);
+  state.wbDraft.stagedMeta.delete(u);
+  state.expandedTargetWbUids.delete(u);
+  if (Number(state.wbAnchorTargetUid) === u) {
+    state.wbAnchorTargetUid = state.wbDraft.uidOrder[0] ?? '__BOTTOM__';
+  }
+  syncWbDraftOrdersFromUidOrder();
+  state.wbDraft.dirty = true;
 }
 
 function unstitchBatchFromWorldbookData(worldData, uidsToRemove, batchId = '') {
@@ -1325,7 +1569,7 @@ function unstitchBatchFromWorldbookData(worldData, uidsToRemove, batchId = '') {
 }
 
 /* ============================================================================
- * 双向互转映射算法（预设 <-> 世界书）
+ * 双向互转映射算法
  * ========================================================================== */
 
 function convertPresetModulesToWorldbookEntries(
@@ -1340,16 +1584,14 @@ function convertPresetModulesToWorldbookEntries(
   return presetModules.map((mod, idx) => {
     const isConstant = triggerMode !== 'keyword';
     const rawTitle = String(mod.name || mod.identifier || `预设模块_${idx + 1}`).trim();
-    const keys = isConstant
-      ? []
-      : normalizeStringArray(defaultKeyword || rawTitle);
+    const keys = isConstant ? [] : normalizeStringArray(defaultKeyword || rawTitle);
 
-    let position = 1; // 默认角色定义后
+    let position = 1;
     let depth = Number.isFinite(Number(customDepth)) ? Number(customDepth) : 4;
 
     if (positionMode === 'auto') {
       if (Number(mod.injectionPosition) === 1) {
-        position = 4; // @D 深度注入
+        position = 4;
         depth = Number.isFinite(Number(mod.injectionDepth)) ? Number(mod.injectionDepth) : depth;
       } else {
         position = 1;
@@ -1396,7 +1638,9 @@ function convertWorldbookEntriesToPresetModules(
     if (positionMode === 'auto') {
       if (Number(entry.position) === 4) {
         injectionPosition = 1;
-        injectionDepth = Number.isFinite(Number(entry.depth)) ? Number(entry.depth) : injectionDepth;
+        injectionDepth = Number.isFinite(Number(entry.depth))
+          ? Number(entry.depth)
+          : injectionDepth;
       } else {
         injectionPosition = 0;
       }
@@ -1422,7 +1666,7 @@ function convertWorldbookEntriesToPresetModules(
 }
 
 /* ============================================================================
- * 外部本地 JSON 免导入智能识别器
+ * 外部本地 JSON 免导入解析器
  * ========================================================================== */
 
 function parseExternalJsonPayload(fileName, rawText) {
@@ -1431,22 +1675,24 @@ function parseExternalJsonPayload(fileName, rawText) {
     throw new Error('JSON 顶层不是有效对象');
   }
 
-  const baseTitle = String(fileName || '外部文件.json').replace(/\.json$/i, '').trim() || '外部文件';
+  const baseTitle =
+    String(fileName || '外部文件.json').replace(/\.json$/i, '').trim() || '外部文件';
 
-  // 1. 识别角色卡 V2/V3 JSON 内嵌世界书 (data.character_book 或 character_book)
   const charBook = parsed?.data?.character_book || parsed?.character_book;
-  if (charBook && (Array.isArray(charBook.entries) || (charBook.entries && typeof charBook.entries === 'object'))) {
+  if (
+    charBook &&
+    (Array.isArray(charBook.entries) || (charBook.entries && typeof charBook.entries === 'object'))
+  ) {
     const charName = String(parsed?.data?.name || parsed?.name || baseTitle).trim();
     const worldData = ensureValidWorldbookObject({ entries: charBook.entries });
     return {
       kind: 'worldbook',
       subKind: 'character_book',
-      sourceTitle: `${charName} (角色卡内嵌书)`,
+      sourceTitle: `${charName} (卡内世界书)`,
       worldData,
     };
   }
 
-  // 2. 识别标准世界书 JSON ({ entries: ... })
   if (parsed.entries && (Array.isArray(parsed.entries) || typeof parsed.entries === 'object')) {
     const worldData = ensureValidWorldbookObject(parsed);
     return {
@@ -1457,7 +1703,6 @@ function parseExternalJsonPayload(fileName, rawText) {
     };
   }
 
-  // 3. 识别 Chat Completion 预设 JSON ({ prompts: [...] })
   if (Array.isArray(parsed.prompts)) {
     const presetData = ensureValidOpenAiPresetStructure(parsed);
     return {
@@ -1468,11 +1713,11 @@ function parseExternalJsonPayload(fileName, rawText) {
     };
   }
 
-  throw new Error('未识别的 JSON 结构：仅支持 Chat Completion 预设、世界书或带内嵌世界书的角色卡 JSON');
+  throw new Error('未识别的 JSON：仅支持 Chat Completion 预设、世界书或带世界书的角色卡 JSON');
 }
 
 /* ============================================================================
- * 来源批次台账（Provenance Ledger）记录与继承
+ * 来源批次台账（支持一次保存中按多个不同来源分组登记）
  * ========================================================================== */
 
 function getPresetBatches(presetName) {
@@ -1482,52 +1727,60 @@ function getPresetBatches(presetName) {
   return Array.isArray(list) ? list : [];
 }
 
-function recordPresetStitchBatch({
-  basePresetName,
-  savedPresetName,
-  sourceName,
-  sourceKind,
-  createdIds,
-  createdNames,
-  finalPresetData,
-}) {
+function commitStagedPresetLedgerBatches({ basePresetName, savedPresetName, stagedMeta, finalPresetData }) {
   const settings = getSettings();
-  const allValidIds = new Set(
+  const validIds = new Set(
     (finalPresetData?.prompts || []).map((p) => String(p?.identifier || ''))
   );
 
-  // 若是另存为新预设，自动继承原底板仍在生效的历史来源批次，方便跨版本随时拆回
-  let inherited = [];
+  let list = [];
   if (basePresetName && basePresetName !== savedPresetName) {
-    const prevList = settings.ledger.presets[basePresetName] || [];
-    inherited = deepClone(prevList)
+    list = deepClone(settings.ledger.presets[basePresetName] || [])
       .map((b) => ({
         ...b,
-        itemIds: (b.itemIds || []).filter((id) => allValidIds.has(id)),
+        itemIds: (b.itemIds || []).filter((id) => validIds.has(id)),
       }))
       .filter((b) => b.itemIds.length > 0);
   } else {
-    inherited = (settings.ledger.presets[savedPresetName] || [])
+    list = (settings.ledger.presets[savedPresetName] || [])
       .map((b) => ({
         ...b,
-        itemIds: (b.itemIds || []).filter((id) => allValidIds.has(id)),
+        itemIds: (b.itemIds || []).filter((id) => validIds.has(id)),
       }))
       .filter((b) => b.itemIds.length > 0);
   }
 
-  const batchId = `pbatch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  inherited.unshift({
-    batchId,
-    sourceName: String(sourceName || '外部预设'),
-    sourceKind: String(sourceKind || 'preset'),
-    stitchedAt: new Date().toISOString(),
-    itemIds: [...createdIds],
-    itemNames: [...createdNames],
-  });
+  const bySource = new Map();
+  for (const [id, meta] of (stagedMeta || new Map()).entries()) {
+    if (!validIds.has(id)) continue;
+    const key = `${meta.sourceKind}::${meta.sourceName}`;
+    if (!bySource.has(key)) {
+      bySource.set(key, {
+        sourceName: meta.sourceName,
+        sourceKind: meta.sourceKind,
+        itemIds: [],
+        itemNames: [],
+      });
+    }
+    const g = bySource.get(key);
+    g.itemIds.push(id);
+    const livePrompt = finalPresetData.prompts.find((p) => p.identifier === id);
+    g.itemNames.push(String(livePrompt?.name || meta.name || id));
+  }
 
-  settings.ledger.presets[savedPresetName] = inherited;
+  for (const g of bySource.values()) {
+    list.unshift({
+      batchId: `pbatch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      sourceName: g.sourceName,
+      sourceKind: g.sourceKind,
+      stitchedAt: new Date().toISOString(),
+      itemIds: g.itemIds,
+      itemNames: g.itemNames,
+    });
+  }
+
+  settings.ledger.presets[savedPresetName] = list;
   saveSettings();
-  return batchId;
 }
 
 function removePresetBatchRecord(presetName, batchId) {
@@ -1545,49 +1798,69 @@ function getWorldbookBatches(bookName) {
   return Array.isArray(list) ? list : [];
 }
 
-function recordWorldbookStitchBatch({
-  baseBookName,
-  savedBookName,
-  sourceName,
-  sourceKind,
-  batchId,
-  createdUids,
-  createdNames,
-  finalWorldData,
-}) {
+function commitStagedWbLedgerBatches({ baseBookName, savedBookName, stagedMeta, finalWorldData }) {
   const settings = getSettings();
-  const validUidSet = new Set(
+  const validUids = new Set(
     Object.values(finalWorldData?.entries || {}).map((e) => Number(e.uid))
   );
 
-  let inherited = [];
+  let list = [];
   if (baseBookName && baseBookName !== '__NEW_BLANK__' && baseBookName !== savedBookName) {
-    const prevList = settings.ledger.worldbooks[baseBookName] || [];
-    inherited = deepClone(prevList)
+    list = deepClone(settings.ledger.worldbooks[baseBookName] || [])
       .map((b) => ({
         ...b,
-        uids: (b.uids || []).filter((u) => validUidSet.has(Number(u))),
+        uids: (b.uids || []).filter((u) => validUids.has(Number(u))),
       }))
       .filter((b) => b.uids.length > 0);
   } else {
-    inherited = (settings.ledger.worldbooks[savedBookName] || [])
+    list = (settings.ledger.worldbooks[savedBookName] || [])
       .map((b) => ({
         ...b,
-        uids: (b.uids || []).filter((u) => validUidSet.has(Number(u))),
+        uids: (b.uids || []).filter((u) => validUids.has(Number(u))),
       }))
       .filter((b) => b.uids.length > 0);
   }
 
-  inherited.unshift({
-    batchId,
-    sourceName: String(sourceName || '外部世界书'),
-    sourceKind: String(sourceKind || 'worldbook'),
-    stitchedAt: new Date().toISOString(),
-    uids: [...createdUids],
-    itemNames: [...createdNames],
-  });
+  const bySource = new Map();
+  for (const [uid, meta] of (stagedMeta || new Map()).entries()) {
+    if (!validUids.has(Number(uid))) continue;
+    const key = `${meta.sourceKind}::${meta.sourceName}`;
+    if (!bySource.has(key)) {
+      bySource.set(key, {
+        sourceName: meta.sourceName,
+        sourceKind: meta.sourceKind,
+        uids: [],
+        itemNames: [],
+      });
+    }
+    const g = bySource.get(key);
+    g.uids.push(Number(uid));
+    const liveEntry = finalWorldData.entries[String(uid)];
+    g.itemNames.push(String(liveEntry?.comment || meta.name || `#${uid}`));
+  }
 
-  settings.ledger.worldbooks[savedBookName] = inherited;
+  for (const g of bySource.values()) {
+    const batchId = `wbatch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    for (const u of g.uids) {
+      const e = finalWorldData.entries[String(u)];
+      if (e) {
+        e.extensions = {
+          ...(e.extensions || {}),
+          st_prompt_stitcher: { batchId, sourceName: g.sourceName },
+        };
+      }
+    }
+    list.unshift({
+      batchId,
+      sourceName: g.sourceName,
+      sourceKind: g.sourceKind,
+      stitchedAt: new Date().toISOString(),
+      uids: g.uids,
+      itemNames: g.itemNames,
+    });
+  }
+
+  settings.ledger.worldbooks[savedBookName] = list;
   saveSettings();
 }
 
@@ -1655,7 +1928,7 @@ async function checkExtensionUpdateStatus({ manual = false } = {}) {
 
     if (!verResp.ok) {
       if (manual) {
-        notifyToast('info', '当前扩展目录为本地开发目录（非 Git 克隆），无需在线检查更新。');
+        notifyToast('info', '当前为本地目录安装（非 Git 克隆），无需在线检查更新。');
       }
       return false;
     }
@@ -1676,7 +1949,7 @@ async function checkExtensionUpdateStatus({ manual = false } = {}) {
       state.updateDismissedThisSession = false;
       if (manual || !state.hasShownAutoUpdateToast) {
         state.hasShownAutoUpdateToast = true;
-        notifyToast('info', '检测到《预设与世界书缝合管理》有新版本，可在工作台顶部一键更新！');
+        notifyToast('info', '《预设与世界书缝合管理》有新版本可用，可在工作台顶部直接更新。');
       }
     } else if (manual) {
       notifyToast('success', `当前已是最新版本 (v${CURRENT_EXT_VERSION})。`);
@@ -1710,9 +1983,8 @@ async function performExtensionSelfUpdate() {
         global: state.updateScopeGlobal,
       }),
     });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
     try {
       sessionStorage.removeItem(SESSION_HAS_UPDATE_KEY);
       sessionStorage.removeItem(SESSION_UPDATE_TS_KEY);
@@ -1722,10 +1994,10 @@ async function performExtensionSelfUpdate() {
       }
     } catch (_e) {}
 
-    notifyToast('success', '扩展更新成功，即将自动刷新页面生效…');
+    notifyToast('success', '更新完成，正在刷新页面…');
     setTimeout(() => {
       window.location.reload();
-    }, 900);
+    }, 800);
   } catch (err) {
     state.isUpdatingExtension = false;
     notifyToast('error', `自动更新失败：${err?.message || err}`);
@@ -1735,7 +2007,7 @@ async function performExtensionSelfUpdate() {
 }
 
 /* ============================================================================
- * 工作台状态对齐与数据获取辅助
+ * 状态同步与查询辅助
  * ========================================================================== */
 
 function getExternalPresets() {
@@ -1746,6 +2018,20 @@ function getExternalWorldbooks() {
   return [...state.externalFiles.values()].filter((f) => f.kind === 'worldbook');
 }
 
+function isUsingPresetSource() {
+  return (
+    state.mode === 'preset' ||
+    (state.mode === 'convert' && state.convertDir === 'preset_to_wb')
+  );
+}
+
+function isUsingPresetTarget() {
+  return (
+    state.mode === 'preset' ||
+    (state.mode === 'convert' && state.convertDir === 'wb_to_preset')
+  );
+}
+
 function syncDefaultSelections() {
   refreshHostPresetNames();
   refreshHostWorldbookNames();
@@ -1754,39 +2040,30 @@ function syncDefaultSelections() {
   const extPresets = getExternalPresets();
   const extWbs = getExternalWorldbooks();
 
-  // Preset source
   if (state.presetSourceType === 'host') {
     if (!state.presetSourceKey || !state.hostPresetNames.includes(state.presetSourceKey)) {
       state.presetSourceKey = activePreset || state.hostPresetNames[0] || '';
     }
-  } else if (state.presetSourceType === 'external') {
-    if (!state.presetSourceKey || !state.externalFiles.has(state.presetSourceKey)) {
-      state.presetSourceKey = extPresets[0]?.id || '';
-    }
+  } else if (!state.presetSourceKey || !state.externalFiles.has(state.presetSourceKey)) {
+    state.presetSourceKey = extPresets[0]?.id || '';
   }
 
-  // Preset target
   if (!state.presetTargetName || !state.hostPresetNames.includes(state.presetTargetName)) {
     state.presetTargetName = activePreset || state.hostPresetNames[0] || '';
     state.presetNewNameDirty = false;
   }
   if (!state.presetNewNameDirty) {
-    const stem = state.presetTargetName || '默认预设';
-    state.presetNewName = `${stem}_缝合版`;
+    state.presetNewName = `${state.presetTargetName || '默认预设'}_缝合`;
   }
 
-  // Worldbook source
   if (state.wbSourceType === 'host') {
     if (!state.wbSourceKey || !state.hostWorldbookNames.includes(state.wbSourceKey)) {
       state.wbSourceKey = state.hostWorldbookNames[0] || '';
     }
-  } else if (state.wbSourceType === 'external') {
-    if (!state.wbSourceKey || !state.externalFiles.has(state.wbSourceKey)) {
-      state.wbSourceKey = extWbs[0]?.id || '';
-    }
+  } else if (!state.wbSourceKey || !state.externalFiles.has(state.wbSourceKey)) {
+    state.wbSourceKey = extWbs[0]?.id || '';
   }
 
-  // Worldbook target
   if (
     state.wbTargetName !== '__NEW_BLANK__' &&
     !state.hostWorldbookNames.includes(state.wbTargetName)
@@ -1799,21 +2076,17 @@ function syncDefaultSelections() {
   }
   if (!state.wbNewNameDirty) {
     if (state.wbTargetName && state.wbTargetName !== '__NEW_BLANK__') {
-      state.wbNewName = `${state.wbTargetName}_缝合版`;
+      state.wbNewName = `${state.wbTargetName}_缝合`;
     } else {
-      const srcTitle = getActiveWorldbookSourceTitle() || '新建世界书';
-      state.wbNewName = `${srcTitle}_整理版`;
+      const stem = isUsingPresetSource()
+        ? getActivePresetSourceTitle() || '预设提取'
+        : getActiveWorldbookSourceTitle() || '新建世界书';
+      state.wbNewName = `${stem}_世界书`;
     }
   }
 
-  // Convert -> Worldbook target
-  if (!state.convToWbTargetName || !state.hostWorldbookNames.includes(state.convToWbTargetName)) {
-    state.convToWbTargetName = state.hostWorldbookNames[0] || '';
-  }
-  if (!state.convToWbNewNameDirty) {
-    const pTitle = getActivePresetSourceTitle() || '预设模块';
-    state.convToWbNewName = `${pTitle}_提取世界书`;
-  }
+  resetPresetDraftFromHost(false);
+  resetWbDraftFromHost(false);
 }
 
 function getActivePresetSourceData() {
@@ -1846,7 +2119,7 @@ function getActiveWorldbookSourceTitle() {
   return state.wbSourceKey || '';
 }
 
-async function ensureActiveWorldbooksHydrated() {
+async function ensureActiveResourcesHydrated() {
   const tasks = [];
   if (state.presetSourceType === 'host' && state.presetSourceKey) {
     tasks.push(hydrateHostOpenAiPresetIfNeeded(state.presetSourceKey));
@@ -1854,7 +2127,11 @@ async function ensureActiveWorldbooksHydrated() {
   if (state.presetTargetName) {
     tasks.push(hydrateHostOpenAiPresetIfNeeded(state.presetTargetName));
   }
-  if (state.wbSourceType === 'host' && state.wbSourceKey && !state.loadedHostWorldbooks.has(state.wbSourceKey)) {
+  if (
+    state.wbSourceType === 'host' &&
+    state.wbSourceKey &&
+    !state.loadedHostWorldbooks.has(state.wbSourceKey)
+  ) {
     tasks.push(readHostWorldbook(state.wbSourceKey).catch((e) => console.warn(e)));
   }
   if (
@@ -1863,12 +2140,6 @@ async function ensureActiveWorldbooksHydrated() {
     !state.loadedHostWorldbooks.has(state.wbTargetName)
   ) {
     tasks.push(readHostWorldbook(state.wbTargetName).catch((e) => console.warn(e)));
-  }
-  if (
-    state.convToWbTargetName &&
-    !state.loadedHostWorldbooks.has(state.convToWbTargetName)
-  ) {
-    tasks.push(readHostWorldbook(state.convToWbTargetName).catch((e) => console.warn(e)));
   }
   if (tasks.length > 0) {
     await Promise.all(tasks);
@@ -1928,10 +2199,6 @@ function getCheckedWorldbookEntriesInOrder() {
   return allItems.filter((item) => state.selectedWbItemUids.has(item.uid));
 }
 
-/* ============================================================================
- * UI 渲染层：预设源、世界书源、目标底板与批次拆线
- * ========================================================================== */
-
 function formatShortTime(isoStr) {
   if (!isoStr) return '';
   try {
@@ -1943,98 +2210,76 @@ function formatShortTime(isoStr) {
   }
 }
 
-function renderPresetSourcePaneHtml({ forConvert = false } = {}) {
+/* ============================================================================
+ * 干净原生酒馆风格 UI 渲染层（去 Emoji、全高左右条目对照、任意条目前后插入线）
+ * ========================================================================== */
+
+function renderPresetSourcePaneHtml() {
   const extPresets = getExternalPresets();
   const visibleItems = getFilteredPresetSourceItems();
   const checkedItems = getCheckedPresetModulesInOrder();
-  const totalChars = checkedItems.reduce((acc, x) => acc + x.charCount, 0);
 
-  const sourceSelectOptions =
-    state.presetSourceType === 'host'
-      ? state.hostPresetNames.length > 0
-        ? state.hostPresetNames
-            .map(
-              (n) =>
-                `<option value="${escapeAttr(n)}" ${n === state.presetSourceKey ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' (当前使用)' : ''}</option>`
-            )
-            .join('')
-        : `<option value="">（暂无可用 OpenAI 预设）</option>`
-      : extPresets.length > 0
-        ? extPresets
-            .map(
-              (f) =>
-                `<option value="${escapeAttr(f.id)}" ${f.id === state.presetSourceKey ? 'selected' : ''}>📄 ${escapeHtml(f.sourceTitle)}</option>`
-            )
-            .join('')
-        : `<option value="">（请点击右侧按钮选择本地预设 JSON）</option>`;
-
-  const filterChips = [
-    { id: 'custom', label: '自定义模块' },
-    { id: 'with_builtin', label: '含内置非空项' },
-    { id: 'enabled', label: '仅已启用' },
-    { id: 'all', label: '全部项' },
-  ]
+  const extOptions = extPresets
     .map(
       (f) =>
-        `<button type="button" class="st-ps-chip ${state.presetSourceFilter === f.id ? 'is-active' : ''}" data-action="set-preset-filter" data-filter="${f.id}">${escapeHtml(f.label)}</button>`
+        `<option value="ext::${escapeAttr(f.id)}" ${state.presetSourceType === 'external' && f.id === state.presetSourceKey ? 'selected' : ''}>[本地] ${escapeHtml(f.sourceTitle)}</option>`
     )
     .join('');
 
+  const hostOptions = state.hostPresetNames
+    .map(
+      (n) =>
+        `<option value="host::${escapeAttr(n)}" ${state.presetSourceType === 'host' && n === state.presetSourceKey ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' · 当前' : ''}</option>`
+    )
+    .join('');
+
+  const combinedSourceOptions =
+    (extOptions ? `<optgroup label="本地打开的 JSON">${extOptions}</optgroup>` : '') +
+    (hostOptions
+      ? `<optgroup label="酒馆内预设">${hostOptions}</optgroup>`
+      : '<option value="">暂无可用预设</option>');
+
   const listHtml =
     visibleItems.length === 0
-      ? `<div class="st-ps-empty-box">
-          <i class="fa-regular fa-folder-open"></i>
-          <div>${
+      ? `<div class="st-ps-empty">
+          ${
             state.presetSourceType === 'external' && extPresets.length === 0
-              ? '点击上方「打开外部 JSON」即可免导入拆解下载好的预设文件'
-              : '当前筛选条件下没有匹配的预设模块（可切到「含内置非空项」查看写在 Main/破限槽里的内容）'
-          }</div>
+              ? '点击右上角「+ 本地 JSON」选择预设文件（免导入直接拆解）'
+              : '没有匹配的条目（若写在 Main 或底部指令槽，将筛选切到「含内置非空」）'
+          }
         </div>`
       : visibleItems
           .map((item) => {
             const isChecked = state.selectedPresetItemIds.has(item.identifier);
             const isExpanded = state.expandedPresetPreviewIds.has(item.identifier);
-            const roleUpper = item.role.toUpperCase();
-            const posBadge =
-              item.injectionPosition === 1
-                ? `<span class="st-ps-badge is-depth">@D 深度 ${item.injectionDepth}</span>`
-                : `<span class="st-ps-badge is-rel">相对顺序</span>`;
-            const kindBadge = item.isPureMarker
-              ? `<span class="st-ps-badge is-marker">系统槽位路标</span>`
-              : item.isBuiltin
-                ? `<span class="st-ps-badge is-builtin">内置槽·缝入转独立块</span>`
-                : '';
-            const enableBadge = item.isPureMarker
-              ? ''
-              : item.enabled
-                ? `<span class="st-ps-badge is-on">原已启用</span>`
-                : `<span class="st-ps-badge is-off">原未启用</span>`;
+            const posMeta =
+              item.injectionPosition === 1 ? `@D${item.injectionDepth}` : '相对';
 
             return `
-              <div class="st-ps-item-card ${isChecked ? 'is-selected' : ''} ${item.isPureMarker ? 'is-disabled-marker' : ''}" data-preset-item-id="${escapeAttr(item.identifier)}">
-                <div class="st-ps-item-main" data-action="${item.isPureMarker ? '' : 'toggle-preset-item'}" data-item-id="${escapeAttr(item.identifier)}">
-                  <input type="checkbox" class="st-ps-checkbox" ${isChecked ? 'checked' : ''} ${item.isPureMarker ? 'disabled' : ''} tabindex="-1" />
-                  <div class="st-ps-item-info">
-                    <div class="st-ps-item-title-row">
-                      <span class="st-ps-item-title">${escapeHtml(item.name)}</span>
-                      <span class="st-ps-badge is-role-${escapeAttr(item.role)}">${escapeHtml(roleUpper)}</span>
-                      ${posBadge}
-                      ${enableBadge}
-                      ${kindBadge}
-                    </div>
-                    <div class="st-ps-item-sub">
-                      <span>${item.isPureMarker ? '宿主动态填充槽位（不可拆作独立文本模块）' : `${item.charCount} 字 · ${escapeHtml(item.content.replace(/\s+/g, ' ').slice(0, 68) || '（空内容）')}${item.content.length > 68 ? '…' : ''}`}</span>
-                    </div>
-                  </div>
+              <div class="st-ps-row ${isChecked ? 'is-checked' : ''} ${item.isPureMarker ? 'is-marker' : ''}" data-preset-item-id="${escapeAttr(item.identifier)}">
+                <div class="st-ps-row-head" data-action="${item.isPureMarker ? '' : 'toggle-preset-item'}" data-item-id="${escapeAttr(item.identifier)}">
+                  <input type="checkbox" class="st-ps-cb" ${isChecked ? 'checked' : ''} ${item.isPureMarker ? 'disabled' : ''} tabindex="-1" />
+                  <span class="st-ps-row-title" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
+                  <span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>
+                  ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : `<span class="st-ps-meta-tag">${escapeHtml(posMeta)}</span>`}
+                  ${!item.isPureMarker && !item.enabled ? '<span class="st-ps-meta-tag is-dim">未启用</span>' : ''}
+                  ${!item.isPureMarker ? `<span class="st-ps-char-count">${item.charCount}字</span>` : ''}
                   ${
                     item.isPureMarker
                       ? ''
-                      : `<button type="button" class="menu_button interactable st-ps-mini-btn" data-action="toggle-preset-preview" data-item-id="${escapeAttr(item.identifier)}">${isExpanded ? '收起' : '预览'}</button>`
+                      : `<div class="st-ps-row-btns">
+                          <button type="button" class="st-ps-icon-act" data-action="toggle-preset-preview" data-item-id="${escapeAttr(item.identifier)}" title="${isExpanded ? '收起内容' : '查看内容'}">
+                            <i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
+                          </button>
+                          <button type="button" class="st-ps-icon-act is-insert" data-action="quick-insert-preset-item" data-item-id="${escapeAttr(item.identifier)}" title="直接插入右侧当前位置">
+                            <i class="fa-solid fa-plus"></i>
+                          </button>
+                        </div>`
                   }
                 </div>
                 ${
                   isExpanded
-                    ? `<pre class="st-ps-preview-code">${escapeHtml(item.content || '（内容为空）')}</pre>`
+                    ? `<pre class="st-ps-code-box">${escapeHtml(item.content || '（空）')}</pre>`
                     : ''
                 }
               </div>
@@ -2043,105 +2288,79 @@ function renderPresetSourcePaneHtml({ forConvert = false } = {}) {
           .join('');
 
   return `
-    <div class="st-ps-pane-card">
-      <div class="st-ps-pane-header">
-        <div class="st-ps-step-title">① 挑选预设模块素材${forConvert ? '（准备转为世界书）' : ''}</div>
-        <div class="st-ps-source-tabs">
-          <button type="button" class="st-ps-seg-btn ${state.presetSourceType === 'host' ? 'is-active' : ''}" data-action="set-preset-source-type" data-src-type="host">酒馆已有预设</button>
-          <button type="button" class="st-ps-seg-btn ${state.presetSourceType === 'external' ? 'is-active' : ''}" data-action="set-preset-source-type" data-src-type="external">外部 JSON (${extPresets.length})</button>
-          <button type="button" class="menu_button interactable st-ps-upload-btn" data-action="open-external-json" data-expect="preset" title="免导入直接解析本地预设 JSON 文件">
+    <div class="st-ps-pane">
+      <div class="st-ps-pane-top">
+        <div class="st-ps-bar-row st-ps-nowrap-row">
+          <select class="text_pole st-ps-select" data-change="unified-preset-source-select" title="选择源预设">
+            ${combinedSourceOptions}
+          </select>
+          <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="preset">
             <i class="fa-solid fa-folder-open"></i>
-            <span>打开外部 JSON</span>
+            <span>+ 本地 JSON</span>
           </button>
         </div>
-      </div>
 
-      <div class="st-ps-source-row">
-        <select class="text_pole st-ps-select" data-change="preset-source-select">
-          ${sourceSelectOptions}
-        </select>
-        <button type="button" class="menu_button interactable st-ps-icon-btn" data-action="download-active-preset-source" title="导出当前源预设 JSON">
-          <i class="fa-solid fa-download"></i>
-        </button>
-      </div>
-
-      <div class="st-ps-toolbar-row">
-        <input type="search" class="text_pole st-ps-search-input" placeholder="搜索模块标题或提示词正文…" value="${escapeAttr(state.presetSourceSearch)}" data-input="preset-source-search" />
-        <div class="st-ps-chip-group">${filterChips}</div>
-      </div>
-
-      <div class="st-ps-batch-bar">
-        <div class="st-ps-batch-btns">
-          <button type="button" class="menu_button interactable st-ps-mini-btn" data-action="select-all-visible-preset">全选可见</button>
-          <button type="button" class="menu_button interactable st-ps-mini-btn" data-action="clear-selected-preset">清空勾选</button>
-        </div>
-        <div class="st-ps-selection-stat">
-          已选 <b>${checkedItems.length}</b> 项 · 共 <b>${totalChars}</b> 字（支持 Shift 连选）
+        <div class="st-ps-bar-row st-ps-nowrap-row">
+          <input type="search" class="text_pole st-ps-search" placeholder="搜索条目…" value="${escapeAttr(state.presetSourceSearch)}" data-input="preset-source-search" />
+          <select class="text_pole st-ps-ed-select" data-change="preset-filter-select" title="筛选条目类型">
+            <option value="custom" ${state.presetSourceFilter === 'custom' ? 'selected' : ''}>仅自定义</option>
+            <option value="with_builtin" ${state.presetSourceFilter === 'with_builtin' ? 'selected' : ''}>含内置非空</option>
+            <option value="enabled" ${state.presetSourceFilter === 'enabled' ? 'selected' : ''}>仅已启用</option>
+            <option value="all" ${state.presetSourceFilter === 'all' ? 'selected' : ''}>全部条目</option>
+          </select>
+          <button type="button" class="st-ps-text-act" data-action="select-all-visible-preset">全选</button>
+          ${checkedItems.length > 0 ? `<button type="button" class="st-ps-text-act" data-action="clear-selected-preset">清空(${checkedItems.length})</button>` : ''}
         </div>
       </div>
 
-      <div class="st-ps-scroll-list">
+      <div class="st-ps-list" data-scroll-id="left-preset">
         ${listHtml}
       </div>
     </div>
   `;
 }
 
-function renderWorldbookSourcePaneHtml({ forConvert = false } = {}) {
+function renderWorldbookSourcePaneHtml() {
   const extWbs = getExternalWorldbooks();
   const visibleItems = getFilteredWorldbookSourceItems();
   const checkedItems = getCheckedWorldbookEntriesInOrder();
-  const totalChars = checkedItems.reduce((acc, x) => acc + x.charCount, 0);
 
-  // 仅在缝世界书模式下实时计算与目标底板的撞车冲突
-  const targetWbData =
-    !forConvert && state.wbTargetName && state.wbTargetName !== '__NEW_BLANK__'
-      ? state.loadedHostWorldbooks.get(state.wbTargetName) || { entries: {} }
+  const targetData =
+    !isUsingPresetTarget() && state.wbDraft
+      ? state.wbDraft.data
       : { entries: {} };
-  const collisionInfo = !forConvert
-    ? analyzeWorldbookCollisions(visibleItems, targetWbData)
+  const collisionInfo = !isUsingPresetTarget()
+    ? analyzeWorldbookCollisions(visibleItems, targetData)
     : { byUid: new Map() };
 
-  const sourceSelectOptions =
-    state.wbSourceType === 'host'
-      ? state.hostWorldbookNames.length > 0
-        ? state.hostWorldbookNames
-            .map(
-              (n) =>
-                `<option value="${escapeAttr(n)}" ${n === state.wbSourceKey ? 'selected' : ''}>📚 ${escapeHtml(n)}</option>`
-            )
-            .join('')
-        : `<option value="">（酒馆内暂无世界书，可打开外部 JSON）</option>`
-      : extWbs.length > 0
-        ? extWbs
-            .map(
-              (f) =>
-                `<option value="${escapeAttr(f.id)}" ${f.id === state.wbSourceKey ? 'selected' : ''}>📄 ${escapeHtml(f.sourceTitle)}</option>`
-            )
-            .join('')
-        : `<option value="">（请点击右侧按钮选择本地世界书/角色卡 JSON）</option>`;
-
-  const filterChips = [
-    { id: 'all', label: '全部条目' },
-    { id: 'constant', label: '🔵 常驻蓝灯' },
-    { id: 'keyword', label: '🟢 关键词绿灯' },
-    { id: 'enabled', label: '仅已启用' },
-  ]
+  const extOptions = extWbs
     .map(
       (f) =>
-        `<button type="button" class="st-ps-chip ${state.wbSourceFilter === f.id ? 'is-active' : ''}" data-action="set-wb-filter" data-filter="${f.id}">${escapeHtml(f.label)}</button>`
+        `<option value="ext::${escapeAttr(f.id)}" ${state.wbSourceType === 'external' && f.id === state.wbSourceKey ? 'selected' : ''}>[本地] ${escapeHtml(f.sourceTitle)}</option>`
     )
     .join('');
 
+  const hostOptions = state.hostWorldbookNames
+    .map(
+      (n) =>
+        `<option value="host::${escapeAttr(n)}" ${state.wbSourceType === 'host' && n === state.wbSourceKey ? 'selected' : ''}>${escapeHtml(n)}</option>`
+    )
+    .join('');
+
+  const combinedSourceOptions =
+    (extOptions ? `<optgroup label="本地打开的 JSON">${extOptions}</optgroup>` : '') +
+    (hostOptions
+      ? `<optgroup label="酒馆内世界书">${hostOptions}</optgroup>`
+      : '<option value="">暂无可用世界书</option>');
+
   const listHtml =
     visibleItems.length === 0
-      ? `<div class="st-ps-empty-box">
-          <i class="fa-solid fa-book-open"></i>
-          <div>${
+      ? `<div class="st-ps-empty">
+          ${
             state.wbSourceType === 'external' && extWbs.length === 0
-              ? '点击上方「打开外部 JSON」可直接拆解本地世界书或角色卡 JSON 内嵌世界书'
-              : '当前筛选条件下没有匹配的世界书条目'
-          }</div>
+              ? '点击右上角「+ 本地 JSON」选择世界书或角色卡 JSON'
+              : '没有匹配的世界书条目'
+          }
         </div>`
       : visibleItems
           .map((item) => {
@@ -2150,31 +2369,34 @@ function renderWorldbookSourcePaneHtml({ forConvert = false } = {}) {
             const col = collisionInfo.byUid.get(item.uid);
             const posText =
               item.position === 4
-                ? `@D 深度 ${item.depth}`
+                ? `@D${item.depth}`
                 : WB_POSITION_LABELS[item.position] || '角色前';
 
             return `
-              <div class="st-ps-item-card ${isChecked ? 'is-selected' : ''}" data-wb-uid="${item.uid}">
-                <div class="st-ps-item-main" data-action="toggle-wb-item" data-uid="${item.uid}">
-                  <input type="checkbox" class="st-ps-checkbox" ${isChecked ? 'checked' : ''} tabindex="-1" />
-                  <div class="st-ps-item-info">
-                    <div class="st-ps-item-title-row">
-                      <span class="st-ps-badge ${item.constant ? 'is-constant' : 'is-keyword'}">${item.constant ? '🔵 常驻' : '🟢 关键词'}</span>
-                      <span class="st-ps-item-title">${escapeHtml(item.title)}</span>
-                      <span class="st-ps-badge is-rel">${escapeHtml(posText)}</span>
-                      ${item.enabled ? '' : '<span class="st-ps-badge is-off">原已禁用</span>'}
-                      ${col?.sameTitle ? '<span class="st-ps-badge is-warn">⚠️ 底板同名</span>' : ''}
-                      ${col?.overlapKeys?.length ? `<span class="st-ps-badge is-warn" title="重合触发词：${escapeAttr(col.overlapKeys.join(', '))}">⚠️ 关键词重合</span>` : ''}
-                    </div>
-                    <div class="st-ps-item-sub">
-                      <span>${item.keys.length ? `触发词: ${escapeHtml(item.keys.slice(0, 5).join(', '))} · ` : ''}${item.charCount} 字 · ${escapeHtml(item.content.replace(/\s+/g, ' ').slice(0, 62) || '（空内容）')}${item.content.length > 62 ? '…' : ''}</span>
-                    </div>
+              <div class="st-ps-row ${isChecked ? 'is-checked' : ''}" data-wb-uid="${item.uid}">
+                <div class="st-ps-row-head" data-action="toggle-wb-item" data-uid="${item.uid}">
+                  <input type="checkbox" class="st-ps-cb" ${isChecked ? 'checked' : ''} tabindex="-1" />
+                  <span class="st-ps-lamp ${item.constant ? 'is-const' : 'is-key'}" title="${item.constant ? '常驻 (Constant)' : '关键词触发'}"></span>
+                  <span class="st-ps-row-title" title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</span>
+                  <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
+                  ${col?.sameTitle ? '<span class="st-ps-meta-tag is-warn">同名</span>' : ''}
+                  ${col?.overlapKeys?.length ? `<span class="st-ps-meta-tag is-warn" title="重合词: ${escapeAttr(col.overlapKeys.join(', '))}">词重合</span>` : ''}
+                  <span class="st-ps-char-count">${item.charCount}字</span>
+                  <div class="st-ps-row-btns">
+                    <button type="button" class="st-ps-icon-act" data-action="toggle-wb-preview" data-uid="${item.uid}" title="${isExpanded ? '收起' : '查看内容'}">
+                      <i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
+                    </button>
+                    <button type="button" class="st-ps-icon-act is-insert" data-action="quick-insert-wb-item" data-uid="${item.uid}" title="直接插入右侧当前位置">
+                      <i class="fa-solid fa-plus"></i>
+                    </button>
                   </div>
-                  <button type="button" class="menu_button interactable st-ps-mini-btn" data-action="toggle-wb-preview" data-uid="${item.uid}">${isExpanded ? '收起' : '预览'}</button>
                 </div>
                 ${
                   isExpanded
-                    ? `<pre class="st-ps-preview-code">${escapeHtml(item.content || '（内容为空）')}</pre>`
+                    ? `<div class="st-ps-detail-box">
+                        ${item.keys.length ? `<div class="st-ps-detail-keys">触发词：${escapeHtml(item.keys.join(', '))}</div>` : ''}
+                        <pre class="st-ps-code-box">${escapeHtml(item.content || '（空）')}</pre>
+                      </div>`
                     : ''
                 }
               </div>
@@ -2183,44 +2405,32 @@ function renderWorldbookSourcePaneHtml({ forConvert = false } = {}) {
           .join('');
 
   return `
-    <div class="st-ps-pane-card">
-      <div class="st-ps-pane-header">
-        <div class="st-ps-step-title">① 挑选世界书条目素材${forConvert ? '（准备缝入预设）' : ''}</div>
-        <div class="st-ps-source-tabs">
-          <button type="button" class="st-ps-seg-btn ${state.wbSourceType === 'host' ? 'is-active' : ''}" data-action="set-wb-source-type" data-src-type="host">酒馆已有世界书</button>
-          <button type="button" class="st-ps-seg-btn ${state.wbSourceType === 'external' ? 'is-active' : ''}" data-action="set-wb-source-type" data-src-type="external">外部 JSON (${extWbs.length})</button>
-          <button type="button" class="menu_button interactable st-ps-upload-btn" data-action="open-external-json" data-expect="worldbook" title="免导入解析世界书 JSON 或角色卡 JSON 内嵌书">
+    <div class="st-ps-pane">
+      <div class="st-ps-pane-top">
+        <div class="st-ps-bar-row st-ps-nowrap-row">
+          <select class="text_pole st-ps-select" data-change="unified-wb-source-select" title="选择源世界书">
+            ${combinedSourceOptions}
+          </select>
+          <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="worldbook">
             <i class="fa-solid fa-folder-open"></i>
-            <span>打开外部 JSON</span>
+            <span>+ 本地 JSON</span>
           </button>
         </div>
-      </div>
 
-      <div class="st-ps-source-row">
-        <select class="text_pole st-ps-select" data-change="wb-source-select">
-          ${sourceSelectOptions}
-        </select>
-        <button type="button" class="menu_button interactable st-ps-icon-btn" data-action="download-active-wb-source" title="导出当前源世界书 JSON">
-          <i class="fa-solid fa-download"></i>
-        </button>
-      </div>
-
-      <div class="st-ps-toolbar-row">
-        <input type="search" class="text_pole st-ps-search-input" placeholder="搜索条目标题、触发词或正文…" value="${escapeAttr(state.wbSourceSearch)}" data-input="wb-source-search" />
-        <div class="st-ps-chip-group">${filterChips}</div>
-      </div>
-
-      <div class="st-ps-batch-bar">
-        <div class="st-ps-batch-btns">
-          <button type="button" class="menu_button interactable st-ps-mini-btn" data-action="select-all-visible-wb">全选可见</button>
-          <button type="button" class="menu_button interactable st-ps-mini-btn" data-action="clear-selected-wb">清空勾选</button>
-        </div>
-        <div class="st-ps-selection-stat">
-          已选 <b>${checkedItems.length}</b> 条 · 共 <b>${totalChars}</b> 字（支持 Shift 连选）
+        <div class="st-ps-bar-row st-ps-nowrap-row">
+          <input type="search" class="text_pole st-ps-search" placeholder="搜索条目标题、触发词…" value="${escapeAttr(state.wbSourceSearch)}" data-input="wb-source-search" />
+          <select class="text_pole st-ps-ed-select" data-change="wb-filter-select" title="筛选条目">
+            <option value="all" ${state.wbSourceFilter === 'all' ? 'selected' : ''}>全部条目</option>
+            <option value="constant" ${state.wbSourceFilter === 'constant' ? 'selected' : ''}>常驻蓝灯</option>
+            <option value="keyword" ${state.wbSourceFilter === 'keyword' ? 'selected' : ''}>关键词绿灯</option>
+            <option value="enabled" ${state.wbSourceFilter === 'enabled' ? 'selected' : ''}>仅已启用</option>
+          </select>
+          <button type="button" class="st-ps-text-act" data-action="select-all-visible-wb">全选</button>
+          ${checkedItems.length > 0 ? `<button type="button" class="st-ps-text-act" data-action="clear-selected-wb">清空(${checkedItems.length})</button>` : ''}
         </div>
       </div>
 
-      <div class="st-ps-scroll-list">
+      <div class="st-ps-list" data-scroll-id="left-wb">
         ${listHtml}
       </div>
     </div>
@@ -2228,437 +2438,495 @@ function renderWorldbookSourcePaneHtml({ forConvert = false } = {}) {
 }
 
 function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
-  const checkedModules = fromWorldbookConvert
-    ? convertWorldbookEntriesToPresetModules(getCheckedWorldbookEntriesInOrder(), {
-        positionMode: state.convToPresetPositionMode,
-        customDepth: state.convToPresetDepth,
-      })
-    : getCheckedPresetModulesInOrder();
-
-  const activeAnchorId = fromWorldbookConvert
-    ? state.convToPresetAnchorId
-    : state.presetAnchorId;
-
-  const basePresetData = state.presetTargetName
-    ? readHostOpenAiPreset(state.presetTargetName)
-    : null;
-
-  // 构造实时排布预览（含即将插入的高亮虚拟项）
-  let previewRowsHtml = '';
-  if (basePresetData) {
-    const previewMerged =
-      checkedModules.length > 0
-        ? stitchItemsIntoPresetData(basePresetData, checkedModules, {
-            anchorId: activeAnchorId,
-            defaultEnable: state.presetDefaultEnable,
-            sourceName: fromWorldbookConvert
-              ? getActiveWorldbookSourceTitle()
-              : getActivePresetSourceTitle(),
-            addSourcePrefix: state.presetAddSourcePrefix,
-          })
-        : { nextPreset: basePresetData, createdIds: [] };
-    const newIdSet = new Set(previewMerged.createdIds);
-    const orderedItems = extractPresetInspectItems(previewMerged.nextPreset).filter(
-      (x) => x.inOrder
-    );
-
-    previewRowsHtml = orderedItems
-      .map((item) => {
-        const isIncoming = newIdSet.has(item.identifier);
-        if (item.isPureMarker || item.isBuiltin) {
-          return `
-            <div class="st-ps-order-row is-landmark">
-              <span class="st-ps-landmark-tag">📌 路标槽位</span>
-              <span class="st-ps-order-name">${escapeHtml(item.slotLabel || item.name)}</span>
-              <span class="st-ps-muted-note">${item.enabled ? '开启' : '关闭'}</span>
-            </div>
-          `;
-        }
-        if (isIncoming) {
-          return `
-            <div class="st-ps-order-row is-incoming">
-              <span class="st-ps-incoming-tag">✨ 即将缝入</span>
-              <span class="st-ps-order-name">${escapeHtml(item.name)}</span>
-              <span class="st-ps-badge is-role-${escapeAttr(item.role)}">${escapeHtml(item.role.toUpperCase())}</span>
-              ${item.injectionPosition === 1 ? `<span class="st-ps-badge is-depth">@D ${item.injectionDepth}</span>` : ''}
-            </div>
-          `;
-        }
-        return `
-          <div class="st-ps-order-row">
-            <span class="st-ps-custom-tag">模块</span>
-            <span class="st-ps-order-name">${escapeHtml(item.name)}</span>
-            <div class="st-ps-order-actions">
-              <button type="button" class="menu_button interactable st-ps-tiny-btn" data-action="move-base-preset-item" data-dir="up" data-item-id="${escapeAttr(item.identifier)}" title="在底板中上移">↑</button>
-              <button type="button" class="menu_button interactable st-ps-tiny-btn" data-action="move-base-preset-item" data-dir="down" data-item-id="${escapeAttr(item.identifier)}" title="在底板中下移">↓</button>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-  } else {
-    previewRowsHtml = `<div class="st-ps-empty-box">未找到可用的酒馆底板预设</div>`;
-  }
-
-  const batches = getPresetBatches(state.presetTargetName);
-  const batchesHtml =
-    batches.length === 0
-      ? `<div class="st-ps-muted-note">当前底板暂无缝合批次记录。通过本工具缝入的每一包都会记录在这里，方便日后一键整包拆回。</div>`
-      : batches
-          .map(
-            (b) => `
-          <div class="st-ps-batch-record">
-            <div class="st-ps-batch-record-info">
-              <div class="st-ps-batch-record-title">
-                <b>来自：${escapeHtml(b.sourceName)}</b>
-                <span class="st-ps-badge is-on">${(b.itemIds || []).length} 项</span>
-                <span class="st-ps-muted-note">${escapeHtml(formatShortTime(b.stitchedAt))}</span>
-              </div>
-              <div class="st-ps-batch-record-sub">${escapeHtml((b.itemNames || []).slice(0, 4).join('、'))}${(b.itemNames || []).length > 4 ? '…' : ''}</div>
-            </div>
-            <button type="button" class="menu_button interactable st-ps-btn-danger st-ps-mini-btn" data-action="unstitch-preset-batch" data-batch-id="${escapeAttr(b.batchId)}">
-              <i class="fa-solid fa-rotate-left"></i> 整包拆回
-            </button>
-          </div>
-        `
-          )
-          .join('');
+  resetPresetDraftFromHost(false);
+  const draft = state.presetDraft;
+  const pendingLeftCount = fromWorldbookConvert
+    ? getCheckedWorldbookEntriesInOrder().length
+    : getCheckedPresetModulesInOrder().length;
 
   const targetOptions = state.hostPresetNames
     .map(
       (n) =>
-        `<option value="${escapeAttr(n)}" ${n === state.presetTargetName ? 'selected' : ''}>🎯 ${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' (当前使用)' : ''}</option>`
+        `<option value="${escapeAttr(n)}" ${n === state.presetTargetName ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' [当前]' : ''}</option>`
     )
     .join('');
 
-  const anchorOptions = PRESET_ANCHORS.map(
-    (a) =>
-      `<option value="${escapeAttr(a.id)}" ${a.id === activeAnchorId ? 'selected' : ''}>${escapeHtml(a.label)}</option>`
-  ).join('');
+  const orderedItems = draft
+    ? extractPresetInspectItems(draft.data).filter((x) => x.inOrder)
+    : [];
 
-  return `
-    <div class="st-ps-pane-card">
-      <div class="st-ps-pane-header">
-        <div class="st-ps-step-title">② 选择目标底板预设、插入路标与拆线</div>
+  const anchorOptions = [
+    `<option value="__TOP__" ${state.presetAnchorTargetId === '__TOP__' ? 'selected' : ''}>[列表最顶部]</option>`,
+    ...orderedItems.map(
+      (item, idx) =>
+        `<option value="${escapeAttr(item.identifier)}" ${item.identifier === state.presetAnchorTargetId ? 'selected' : ''}>${idx + 1}. ${escapeHtml(item.slotLabel || item.name)}</option>`
+    ),
+    `<option value="__BOTTOM__" ${state.presetAnchorTargetId === '__BOTTOM__' ? 'selected' : ''}>[列表最末尾]</option>`,
+  ].join('');
+
+  const batches = getPresetBatches(state.presetTargetName);
+  const stagedCount = draft ? draft.stagedMeta.size : 0;
+
+  const historyDrawerHtml = state.presetShowHistoryDrawer
+    ? `<div class="st-ps-drawer-box">
+        <div class="st-ps-drawer-head">
+          <span>已保存的缝合批次（点击拆回可整包移除该来源条目）</span>
+          <button type="button" class="st-ps-link-btn" data-action="toggle-preset-history-drawer">收起</button>
+        </div>
+        ${
+          batches.length === 0
+            ? '<div class="st-ps-muted">该预设暂无历史缝合批次记录</div>'
+            : batches
+                .map(
+                  (b) => `
+              <div class="st-ps-history-item">
+                <div class="st-ps-history-meta">
+                  <b>${escapeHtml(b.sourceName)}</b>
+                  <span class="st-ps-meta-tag">${(b.itemIds || []).length}项</span>
+                  <span class="st-ps-muted">${escapeHtml(formatShortTime(b.stitchedAt))}</span>
+                  <div class="st-ps-muted st-ps-ellipsis">${escapeHtml((b.itemNames || []).join(' / '))}</div>
+                </div>
+                <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="unstitch-preset-batch" data-batch-id="${escapeAttr(b.batchId)}">拆回</button>
+              </div>`
+                )
+                .join('')
+        }
+      </div>`
+    : '';
+
+  const renderAnchorLine = (label) => `
+    <div class="st-ps-insert-line">
+      <span class="st-ps-insert-badge">插入点：${escapeHtml(label)}</span>
+      <div class="st-ps-insert-actions">
+        ${
+          state.presetAnchorTargetId === '__TOP__' || state.presetAnchorTargetId === '__BOTTOM__'
+            ? ''
+            : `<button type="button" class="st-ps-beam-btn" data-action="set-preset-anchor-pos" data-pos="${state.presetAnchorPos === 'before' ? 'after' : 'before'}">改插${state.presetAnchorPos === 'before' ? '后' : '前'}</button>`
+        }
+        ${
+          pendingLeftCount > 0
+            ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="${fromWorldbookConvert ? 'stage-wb-into-preset' : 'stage-preset-into-preset'}">+ 插入已选 (${pendingLeftCount})</button>`
+            : ''
+        }
       </div>
+    </div>
+  `;
 
-      ${
-        fromWorldbookConvert
-          ? `
-        <div class="st-ps-form-block">
-          <label class="st-ps-field-label">世界书 ➔ 预设注入方式映射</label>
-          <select class="text_pole st-ps-select" data-change="conv-to-preset-pos-mode">
-            <option value="auto" ${state.convToPresetPositionMode === 'auto' ? 'selected' : ''}>智能映射（原 @D 深度项保留深度，其余按下方路标相对插入）</option>
-            <option value="relative" ${state.convToPresetPositionMode === 'relative' ? 'selected' : ''}>全部转为相对顺序模块（按下方路标插入）</option>
-            <option value="depth" ${state.convToPresetPositionMode === 'depth' ? 'selected' : ''}>全部转为聊天内 @D 指定深度模块</option>
-          </select>
+  let listRowsHtml = '';
+  if (!draft) {
+    listRowsHtml = '<div class="st-ps-empty">未找到目标预设</div>';
+  } else {
+    if (state.presetAnchorTargetId === '__TOP__') {
+      listRowsHtml += renderAnchorLine('列表最顶部');
+    }
+    orderedItems.forEach((item, idx) => {
+      const isAnchor = state.presetAnchorTargetId === item.identifier;
+      const isStaged = draft.stagedMeta.has(item.identifier);
+      const stagedInfo = draft.stagedMeta.get(item.identifier);
+      const isExpanded = state.expandedTargetPresetIds.has(item.identifier);
+
+      if (isAnchor && state.presetAnchorPos === 'before') {
+        listRowsHtml += renderAnchorLine(`在「${item.slotLabel || item.name}」之前`);
+      }
+
+      listRowsHtml += `
+        <div class="st-ps-row st-ps-target-row ${isAnchor ? 'is-anchor-target' : ''} ${isStaged ? 'is-staged' : ''} ${item.isPureMarker ? 'is-marker' : ''}"
+             draggable="true"
+             data-drag-kind="preset"
+             data-target-preset-id="${escapeAttr(item.identifier)}">
+          <div class="st-ps-row-head" data-action="select-preset-anchor-row" data-item-id="${escapeAttr(item.identifier)}">
+            <span class="st-ps-drag-handle" title="拖拽调整顺序"><i class="fa-solid fa-grip-vertical"></i></span>
+            <span class="st-ps-idx">${idx + 1}</span>
+            <input type="checkbox" class="st-ps-cb" ${item.enabled ? 'checked' : ''} data-action="toggle-target-preset-enable" data-item-id="${escapeAttr(item.identifier)}" title="启用/禁用此条目" />
+            <span class="st-ps-row-title" title="${escapeAttr(item.slotLabel || item.name)}">${escapeHtml(item.slotLabel || item.name)}</span>
+            ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : item.isBuiltin ? '<span class="st-ps-meta-tag">内置</span>' : `<span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>`}
+            ${!item.isPureMarker && item.injectionPosition === 1 ? `<span class="st-ps-meta-tag">@D${item.injectionDepth}</span>` : ''}
+            ${isStaged ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>` : ''}
+            <div class="st-ps-row-btns">
+              <button type="button" class="st-ps-pos-chip ${isAnchor && state.presetAnchorPos === 'before' ? 'is-active' : ''}" data-action="set-preset-anchor-exact" data-item-id="${escapeAttr(item.identifier)}" data-pos="before" title="设为在此条目之前插入">插前</button>
+              <button type="button" class="st-ps-pos-chip ${isAnchor && state.presetAnchorPos === 'after' ? 'is-active' : ''}" data-action="set-preset-anchor-exact" data-item-id="${escapeAttr(item.identifier)}" data-pos="after" title="设为在此条目之后插入">插后</button>
+              <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-item" data-dir="up" data-item-id="${escapeAttr(item.identifier)}" title="上移"><i class="fa-solid fa-arrow-up"></i></button>
+              <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-item" data-dir="down" data-item-id="${escapeAttr(item.identifier)}" title="下移"><i class="fa-solid fa-arrow-down"></i></button>
+              ${
+                item.isPureMarker
+                  ? ''
+                  : `<button type="button" class="st-ps-icon-act" data-action="toggle-target-preset-expand" data-item-id="${escapeAttr(item.identifier)}" title="展开查看或微调"><i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-pen-to-square'}"></i></button>`
+              }
+              ${
+                item.isBuiltin
+                  ? ''
+                  : `<button type="button" class="st-ps-icon-act is-del" data-action="delete-draft-preset-item" data-item-id="${escapeAttr(item.identifier)}" title="从当前底板移除"><i class="fa-solid fa-xmark"></i></button>`
+              }
+            </div>
+          </div>
           ${
-            state.convToPresetPositionMode === 'depth'
-              ? `<div class="st-ps-inline-row">
-                  <span>统一 @D 深度：</span>
-                  <input type="number" min="0" max="99" class="text_pole st-ps-num-input" value="${state.convToPresetDepth}" data-input="conv-to-preset-depth" />
+            isExpanded && !item.isPureMarker
+              ? `<div class="st-ps-inline-editor">
+                  <div class="st-ps-editor-row">
+                    <input type="text" class="text_pole st-ps-ed-title" value="${escapeAttr(item.name)}" data-input="edit-draft-preset-name" data-item-id="${escapeAttr(item.identifier)}" ${item.isBuiltin ? 'disabled' : ''} />
+                    <select class="text_pole st-ps-ed-select" data-change="edit-draft-preset-role" data-item-id="${escapeAttr(item.identifier)}" ${item.isBuiltin ? 'disabled' : ''}>
+                      <option value="system" ${item.role === 'system' ? 'selected' : ''}>system</option>
+                      <option value="user" ${item.role === 'user' ? 'selected' : ''}>user</option>
+                      <option value="assistant" ${item.role === 'assistant' ? 'selected' : ''}>assistant</option>
+                    </select>
+                    <select class="text_pole st-ps-ed-select" data-change="edit-draft-preset-injpos" data-item-id="${escapeAttr(item.identifier)}" ${item.isBuiltin ? 'disabled' : ''}>
+                      <option value="0" ${item.injectionPosition === 0 ? 'selected' : ''}>相对顺序</option>
+                      <option value="1" ${item.injectionPosition === 1 ? 'selected' : ''}>@D 深度</option>
+                    </select>
+                    ${
+                      item.injectionPosition === 1
+                        ? `<input type="number" min="0" max="99" class="text_pole st-ps-ed-depth" value="${item.injectionDepth}" data-input="edit-draft-preset-depth" data-item-id="${escapeAttr(item.identifier)}" />`
+                        : ''
+                    }
+                  </div>
+                  <textarea class="text_pole st-ps-ed-textarea" rows="4" data-input="edit-draft-preset-content" data-item-id="${escapeAttr(item.identifier)}">${escapeHtml(item.content)}</textarea>
                 </div>`
               : ''
           }
         </div>
-      `
-          : ''
-      }
+      `;
 
-      <div class="st-ps-form-block">
-        <label class="st-ps-field-label">选择作为底板的预设</label>
-        <div class="st-ps-source-row">
-          <select class="text_pole st-ps-select" data-change="preset-target-select">
+      if (isAnchor && state.presetAnchorPos === 'after') {
+        listRowsHtml += renderAnchorLine(`在「${item.slotLabel || item.name}」之后`);
+      }
+    });
+
+    if (state.presetAnchorTargetId === '__BOTTOM__') {
+      listRowsHtml += renderAnchorLine('列表最末尾');
+    }
+  }
+
+  const canSave = Boolean(draft && (draft.dirty || pendingLeftCount > 0));
+
+  return `
+    <div class="st-ps-pane">
+      <div class="st-ps-pane-top">
+        <div class="st-ps-bar-row st-ps-nowrap-row">
+          <select class="text_pole st-ps-select" data-change="preset-target-select" title="选择目标底板预设">
             ${targetOptions}
           </select>
-          <button type="button" class="menu_button interactable st-ps-mini-btn" data-action="backup-base-preset" title="导出原底板备份文件">
-            <i class="fa-solid fa-shield-halved"></i> 备份原底板
+          <button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer" title="按来源批次拆回">
+            <i class="fa-solid fa-clock-rotate-left"></i>
+            <span>拆回${batches.length ? `(${batches.length})` : ''}</span>
           </button>
+          ${
+            draft?.dirty
+              ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="reset-preset-draft" title="放弃未保存改动">重置</button>`
+              : ''
+          }
+          <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-preset" title="导出原预设 JSON 备份">备份</button>
         </div>
 
-        <label class="st-ps-field-label">缝入到哪个路标位置？（自动同步全部 prompt_order 防隐身）</label>
-        <select class="text_pole st-ps-select" data-change="${fromWorldbookConvert ? 'conv-preset-anchor-select' : 'preset-anchor-select'}">
-          ${anchorOptions}
-        </select>
-
-        <div class="st-ps-checks-grid">
-          <label class="checkbox_label">
-            <input type="checkbox" ${state.presetDefaultEnable ? 'checked' : ''} data-change="preset-default-enable" />
-            <span>缝入后默认启用这些模块</span>
-          </label>
-          <label class="checkbox_label">
-            <input type="checkbox" ${state.presetAddSourcePrefix ? 'checked' : ''} data-change="preset-add-prefix" />
-            <span>标题前加 <code>[来自:源名]</code> 标记</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="st-ps-save-box">
-        <div class="st-ps-save-mode-tabs">
-          <button type="button" class="st-ps-seg-btn ${state.presetSaveMode === 'save_as' ? 'is-active' : ''}" data-action="set-preset-save-mode" data-save-mode="save_as">🛡️ 另存为新预设（推荐）</button>
-          <button type="button" class="st-ps-seg-btn ${state.presetSaveMode === 'overwrite' ? 'is-active' : ''}" data-action="set-preset-save-mode" data-save-mode="overwrite">⚡ 直接写入原底板</button>
-        </div>
+        ${historyDrawerHtml}
 
         ${
-          state.presetSaveMode === 'save_as'
-            ? `<div class="st-ps-inline-row">
-                <span class="st-ps-inline-label">新预设名称：</span>
-                <input type="text" class="text_pole st-ps-text-input" value="${escapeAttr(state.presetNewName)}" placeholder="输入另存的新预设名称…" data-input="preset-new-name" />
+          fromWorldbookConvert
+            ? `<div class="st-ps-bar-row st-ps-nowrap-row">
+                <select class="text_pole st-ps-select" data-change="conv-to-preset-pos-mode">
+                  <option value="auto" ${state.convToPresetPositionMode === 'auto' ? 'selected' : ''}>保持原世界书 @D 深度，其余相对顺序</option>
+                  <option value="relative" ${state.convToPresetPositionMode === 'relative' ? 'selected' : ''}>全部转为相对顺序</option>
+                  <option value="depth" ${state.convToPresetPositionMode === 'depth' ? 'selected' : ''}>全部转为 @D 深度</option>
+                </select>
+                ${
+                  state.convToPresetPositionMode === 'depth'
+                    ? `<input type="number" min="0" max="99" class="text_pole st-ps-ed-depth" value="${state.convToPresetDepth}" data-input="conv-to-preset-depth" title="@D 深度" />`
+                    : ''
+                }
               </div>`
-            : `<div class="st-ps-warn-note">将直接更新底板预设「<b>${escapeHtml(state.presetTargetName)}</b>」，建议先点上方「备份原底板」。</div>`
+            : ''
         }
+      </div>
 
-        <label class="checkbox_label">
-          <input type="checkbox" ${state.presetSwitchActiveAfterSave ? 'checked' : ''} data-change="preset-switch-active" />
-          <span>保存后立即切换为当前生效预设</span>
-        </label>
+      <div class="st-ps-list" data-scroll-id="right-preset">
+        ${listRowsHtml}
+      </div>
 
-        <div class="st-ps-cta-row">
-          <button type="button" class="menu_button interactable st-ps-primary-btn st-ps-cta-main" data-action="${fromWorldbookConvert ? 'execute-wb-to-preset' : 'execute-preset-stitch'}" ${checkedModules.length === 0 ? 'disabled' : ''}>
-            <i class="fa-solid fa-wand-magic-sparkles"></i>
-            <span>${state.presetSaveMode === 'save_as' ? '另存为新预设' : '缝入原预设'}（已选 ${checkedModules.length} 项）</span>
-          </button>
-          <button type="button" class="menu_button interactable st-ps-btn-secondary" data-action="${fromWorldbookConvert ? 'download-wb-to-preset' : 'download-stitched-preset'}" ${checkedModules.length === 0 ? 'disabled' : ''}>
-            <i class="fa-solid fa-file-arrow-down"></i> 仅下载 JSON
+      <div class="st-ps-footer">
+        <div class="st-ps-footer-single">
+          <select class="text_pole st-ps-ed-select" data-change="preset-save-mode-select" title="保存方式">
+            <option value="save_as" ${state.presetSaveMode === 'save_as' ? 'selected' : ''}>另存新预设</option>
+            <option value="overwrite" ${state.presetSaveMode === 'overwrite' ? 'selected' : ''}>覆盖原预设</option>
+          </select>
+          ${
+            state.presetSaveMode === 'save_as'
+              ? `<input type="text" class="text_pole st-ps-save-input" value="${escapeAttr(state.presetNewName)}" placeholder="输入新预设名称…" data-input="preset-new-name" />`
+              : `<span class="st-ps-muted st-ps-ellipsis" style="flex:1;">覆盖：${escapeHtml(state.presetTargetName)}</span>`
+          }
+          <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="${fromWorldbookConvert ? 'download-wb-to-preset' : 'download-stitched-preset'}" ${!draft ? 'disabled' : ''} title="仅导出 JSON 文件">导出</button>
+          <button type="button" class="menu_button interactable st-ps-btn-accent st-ps-save-btn" data-action="${fromWorldbookConvert ? 'execute-wb-to-preset' : 'execute-preset-stitch'}" ${!canSave ? 'disabled' : ''}>
+            <span>${state.presetSaveMode === 'save_as' ? '另存预设' : '保存'}</span>
           </button>
         </div>
-      </div>
-
-      <div class="st-ps-subpanel">
-        <div class="st-ps-subpanel-title">🧵 已缝入来源批次（一键按来源整包拆回）</div>
-        <div class="st-ps-batches-list">${batchesHtml}</div>
-      </div>
-
-      <div class="st-ps-subpanel">
-        <div class="st-ps-subpanel-title">📋 目标底板排布实时预览（含 ✨ 即将落位预览）</div>
-        <div class="st-ps-order-preview">${previewRowsHtml}</div>
       </div>
     </div>
   `;
 }
 
-function renderWorldbookTargetPaneHtml() {
-  const checkedEntries = getCheckedWorldbookEntriesInOrder();
+function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
+  resetWbDraftFromHost(false);
+  const draft = state.wbDraft;
   const isBlankBase = state.wbTargetName === '__NEW_BLANK__';
-  const baseWorldData = isBlankBase
-    ? { entries: {} }
-    : state.loadedHostWorldbooks.get(state.wbTargetName) || { entries: {} };
-  const baseItems = extractWorldbookInspectItems(baseWorldData);
-  const collisions = analyzeWorldbookCollisions(checkedEntries, baseWorldData);
+  const pendingLeftItems = fromPresetConvert
+    ? convertPresetModulesToWorldbookEntries(getCheckedPresetModulesInOrder(), {
+        triggerMode: state.convToWbTriggerMode,
+        defaultKeyword: state.convToWbDefaultKey,
+        positionMode: state.convToWbPositionMode,
+        customDepth: state.convToWbDepth,
+      })
+    : getCheckedWorldbookEntriesInOrder();
+  const pendingLeftCount = pendingLeftItems.length;
 
   const targetOptions = [
-    `<option value="__NEW_BLANK__" ${isBlankBase ? 'selected' : ''}>✨ 新建空白底板世界书（多书提取重组）</option>`,
+    `<option value="__NEW_BLANK__" ${isBlankBase ? 'selected' : ''}>[新建空白世界书]</option>`,
     ...state.hostWorldbookNames.map(
       (n) =>
-        `<option value="${escapeAttr(n)}" ${n === state.wbTargetName ? 'selected' : ''}>📚 ${escapeHtml(n)}</option>`
+        `<option value="${escapeAttr(n)}" ${n === state.wbTargetName ? 'selected' : ''}>${escapeHtml(n)}</option>`
     ),
   ].join('');
+
+  const orderedItems = draft
+    ? extractWorldbookInspectItems(draft.data, draft.uidOrder)
+    : [];
+
+  const anchorOptions = [
+    `<option value="__TOP__" ${state.wbAnchorTargetUid === '__TOP__' ? 'selected' : ''}>[列表最顶部]</option>`,
+    ...orderedItems.map(
+      (item, idx) =>
+        `<option value="${item.uid}" ${Number(state.wbAnchorTargetUid) === item.uid ? 'selected' : ''}>${idx + 1}. ${escapeHtml(item.title)}</option>`
+    ),
+    `<option value="__BOTTOM__" ${state.wbAnchorTargetUid === '__BOTTOM__' ? 'selected' : ''}>[列表最末尾]</option>`,
+  ].join('');
+
+  const collisions = draft
+    ? analyzeWorldbookCollisions(pendingLeftItems, draft.data)
+    : { sameTitleCount: 0, overlappingKeyCount: 0 };
 
   const batches = getWorldbookBatches(state.wbTargetName);
-  const batchesHtml = isBlankBase
-    ? `<div class="st-ps-muted-note">当前选中的是「新建空白底板」，选中已有世界书底板后可在此查看和整包拆回历史缝合批次。</div>`
-    : batches.length === 0
-      ? `<div class="st-ps-muted-note">「${escapeHtml(state.wbTargetName)}」暂无缝合批次记录。</div>`
-      : batches
-          .map(
-            (b) => `
-          <div class="st-ps-batch-record">
-            <div class="st-ps-batch-record-info">
-              <div class="st-ps-batch-record-title">
-                <b>来自：${escapeHtml(b.sourceName)}</b>
-                <span class="st-ps-badge is-on">${(b.uids || []).length} 条</span>
-                <span class="st-ps-muted-note">${escapeHtml(formatShortTime(b.stitchedAt))}</span>
-              </div>
-              <div class="st-ps-batch-record-sub">${escapeHtml((b.itemNames || []).slice(0, 4).join('、'))}${(b.itemNames || []).length > 4 ? '…' : ''}</div>
-            </div>
-            <button type="button" class="menu_button interactable st-ps-btn-danger st-ps-mini-btn" data-action="unstitch-wb-batch" data-batch-id="${escapeAttr(b.batchId)}">
-              <i class="fa-solid fa-rotate-left"></i> 整包拆回
-            </button>
-          </div>
-        `
-          )
-          .join('');
+  const stagedCount = draft ? draft.stagedMeta.size : 0;
 
-  const previewRows = [
-    ...checkedEntries.map(
-      (e) => `
-      <div class="st-ps-order-row is-incoming">
-        <span class="st-ps-incoming-tag">✨ 待缝入</span>
-        <span class="st-ps-order-name">${escapeHtml(e.title)}</span>
-        <span class="st-ps-badge ${e.constant ? 'is-constant' : 'is-keyword'}">${e.constant ? '常驻' : '关键词'}</span>
+  const historyDrawerHtml = state.wbShowHistoryDrawer
+    ? `<div class="st-ps-drawer-box">
+        <div class="st-ps-drawer-head">
+          <span>已保存的缝合批次（点击拆回可整包移除）</span>
+          <button type="button" class="st-ps-link-btn" data-action="toggle-wb-history-drawer">收起</button>
+        </div>
+        ${
+          isBlankBase || batches.length === 0
+            ? '<div class="st-ps-muted">当前世界书暂无历史缝合批次记录</div>'
+            : batches
+                .map(
+                  (b) => `
+              <div class="st-ps-history-item">
+                <div class="st-ps-history-meta">
+                  <b>${escapeHtml(b.sourceName)}</b>
+                  <span class="st-ps-meta-tag">${(b.uids || []).length}条</span>
+                  <span class="st-ps-muted">${escapeHtml(formatShortTime(b.stitchedAt))}</span>
+                  <div class="st-ps-muted st-ps-ellipsis">${escapeHtml((b.itemNames || []).join(' / '))}</div>
+                </div>
+                <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="unstitch-wb-batch" data-batch-id="${escapeAttr(b.batchId)}">拆回</button>
+              </div>`
+                )
+                .join('')
+        }
       </div>`
-    ),
-    ...baseItems.slice(0, 40).map(
-      (e) => `
-      <div class="st-ps-order-row">
-        <span class="st-ps-custom-tag">#${e.uid}</span>
-        <span class="st-ps-order-name">${escapeHtml(e.title)}</span>
-        <span class="st-ps-muted-note">${e.constant ? '🔵 常驻' : `🟢 ${e.keys.slice(0, 2).join(',') || '无词'}`}</span>
-      </div>`
-    ),
-  ].join('');
+    : '';
+
+  const renderAnchorLine = (label) => `
+    <div class="st-ps-insert-line">
+      <span class="st-ps-insert-badge">插入点：${escapeHtml(label)}</span>
+      <div class="st-ps-insert-actions">
+        ${
+          state.wbAnchorTargetUid === '__TOP__' || state.wbAnchorTargetUid === '__BOTTOM__'
+            ? ''
+            : `<button type="button" class="st-ps-beam-btn" data-action="set-wb-anchor-pos" data-pos="${state.wbAnchorPos === 'before' ? 'after' : 'before'}">改插${state.wbAnchorPos === 'before' ? '后' : '前'}</button>`
+        }
+        ${
+          pendingLeftCount > 0
+            ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="${fromPresetConvert ? 'stage-preset-into-wb' : 'stage-wb-into-wb'}">+ 插入已选 (${pendingLeftCount})</button>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+
+  let listRowsHtml = '';
+  if (!draft) {
+    listRowsHtml = '<div class="st-ps-empty">未初始化目标世界书</div>';
+  } else if (orderedItems.length === 0) {
+    listRowsHtml = `
+      ${renderAnchorLine('空白世界书起始处')}
+      <div class="st-ps-empty">当前底板为空，勾选左侧条目后点击「插入此处」或直接点击底部「另存世界书」</div>
+    `;
+  } else {
+    if (state.wbAnchorTargetUid === '__TOP__') {
+      listRowsHtml += renderAnchorLine('列表最顶部');
+    }
+    orderedItems.forEach((item, idx) => {
+      const isAnchor =
+        state.wbAnchorTargetUid !== '__TOP__' &&
+        state.wbAnchorTargetUid !== '__BOTTOM__' &&
+        Number(state.wbAnchorTargetUid) === item.uid;
+      const isStaged = draft.stagedMeta.has(item.uid);
+      const stagedInfo = draft.stagedMeta.get(item.uid);
+      const isExpanded = state.expandedTargetWbUids.has(item.uid);
+      const posText =
+        item.position === 4
+          ? `@D${item.depth}`
+          : WB_POSITION_LABELS[item.position] || '角色前';
+
+      if (isAnchor && state.wbAnchorPos === 'before') {
+        listRowsHtml += renderAnchorLine(`在「${item.title}」之前`);
+      }
+
+      listRowsHtml += `
+        <div class="st-ps-row st-ps-target-row ${isAnchor ? 'is-anchor-target' : ''} ${isStaged ? 'is-staged' : ''}"
+             draggable="true"
+             data-drag-kind="wb"
+             data-target-wb-uid="${item.uid}">
+          <div class="st-ps-row-head" data-action="select-wb-anchor-row" data-uid="${item.uid}">
+            <span class="st-ps-drag-handle" title="拖拽调整条目顺序"><i class="fa-solid fa-grip-vertical"></i></span>
+            <span class="st-ps-idx">${idx + 1}</span>
+            <input type="checkbox" class="st-ps-cb" ${item.enabled ? 'checked' : ''} data-action="toggle-target-wb-enable" data-uid="${item.uid}" title="启用/禁用" />
+            <span class="st-ps-lamp ${item.constant ? 'is-const' : 'is-key'} interactable" data-action="toggle-target-wb-lamp" data-uid="${item.uid}" title="点击切换 常驻 / 关键词"></span>
+            <span class="st-ps-row-title" title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</span>
+            <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
+            ${isStaged ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>` : ''}
+            <div class="st-ps-row-btns">
+              <button type="button" class="st-ps-pos-chip ${isAnchor && state.wbAnchorPos === 'before' ? 'is-active' : ''}" data-action="set-wb-anchor-exact" data-uid="${item.uid}" data-pos="before">插前</button>
+              <button type="button" class="st-ps-pos-chip ${isAnchor && state.wbAnchorPos === 'after' ? 'is-active' : ''}" data-action="set-wb-anchor-exact" data-uid="${item.uid}" data-pos="after">插后</button>
+              <button type="button" class="st-ps-icon-act" data-action="move-draft-wb-item" data-dir="up" data-uid="${item.uid}" title="上移"><i class="fa-solid fa-arrow-up"></i></button>
+              <button type="button" class="st-ps-icon-act" data-action="move-draft-wb-item" data-dir="down" data-uid="${item.uid}" title="下移"><i class="fa-solid fa-arrow-down"></i></button>
+              <button type="button" class="st-ps-icon-act" data-action="toggle-target-wb-expand" data-uid="${item.uid}" title="展开查看或微调"><i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-pen-to-square'}"></i></button>
+              <button type="button" class="st-ps-icon-act is-del" data-action="delete-draft-wb-item" data-uid="${item.uid}" title="删除此条"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+          </div>
+          ${
+            isExpanded
+              ? `<div class="st-ps-inline-editor">
+                  <div class="st-ps-editor-row">
+                    <input type="text" class="text_pole st-ps-ed-title" placeholder="条目标题" value="${escapeAttr(item.comment)}" data-input="edit-draft-wb-comment" data-uid="${item.uid}" />
+                    <input type="text" class="text_pole st-ps-ed-title" placeholder="触发关键词（逗号分隔）" value="${escapeAttr(item.keys.join(', '))}" data-input="edit-draft-wb-keys" data-uid="${item.uid}" />
+                    <select class="text_pole st-ps-ed-select" data-change="edit-draft-wb-pos" data-uid="${item.uid}">
+                      <option value="0" ${item.position === 0 ? 'selected' : ''}>角色前</option>
+                      <option value="1" ${item.position === 1 ? 'selected' : ''}>角色后</option>
+                      <option value="2" ${item.position === 2 ? 'selected' : ''}>注释前</option>
+                      <option value="3" ${item.position === 3 ? 'selected' : ''}>注释后</option>
+                      <option value="4" ${item.position === 4 ? 'selected' : ''}>@D 深度</option>
+                    </select>
+                    ${
+                      item.position === 4
+                        ? `<input type="number" min="0" max="99" class="text_pole st-ps-ed-depth" value="${item.depth}" data-input="edit-draft-wb-depth" data-uid="${item.uid}" />`
+                        : ''
+                    }
+                  </div>
+                  <textarea class="text_pole st-ps-ed-textarea" rows="4" data-input="edit-draft-wb-content" data-uid="${item.uid}">${escapeHtml(item.content)}</textarea>
+                </div>`
+              : ''
+          }
+        </div>
+      `;
+
+      if (isAnchor && state.wbAnchorPos === 'after') {
+        listRowsHtml += renderAnchorLine(`在「${item.title}」之后`);
+      }
+    });
+
+    if (state.wbAnchorTargetUid === '__BOTTOM__') {
+      listRowsHtml += renderAnchorLine('列表最末尾');
+    }
+  }
+
+  const canSave = Boolean(draft && (draft.dirty || pendingLeftCount > 0));
 
   return `
-    <div class="st-ps-pane-card">
-      <div class="st-ps-pane-header">
-        <div class="st-ps-step-title">② 选择目标世界书、冲突策略与拆线</div>
-      </div>
-
-      <div class="st-ps-form-block">
-        <label class="st-ps-field-label">选择目标底板世界书</label>
-        <div class="st-ps-source-row">
-          <select class="text_pole st-ps-select" data-change="wb-target-select">
+    <div class="st-ps-pane">
+      <div class="st-ps-pane-top">
+        <div class="st-ps-bar-row st-ps-nowrap-row">
+          <select class="text_pole st-ps-select" data-change="wb-target-select" title="选择目标世界书">
             ${targetOptions}
           </select>
+          ${
+            pendingLeftCount > 0
+              ? `<button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-accent" data-action="${fromPresetConvert ? 'stage-preset-into-wb' : 'stage-wb-into-wb'}">+ 插入 (${pendingLeftCount})</button>`
+              : ''
+          }
           ${
             isBlankBase
               ? ''
-              : `<button type="button" class="menu_button interactable st-ps-mini-btn" data-action="backup-base-wb" title="导出原世界书 JSON 备份">
-                  <i class="fa-solid fa-shield-halved"></i> 备份原书
+              : `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.wbShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-wb-history-drawer">
+                  <i class="fa-solid fa-clock-rotate-left"></i>
+                  <span>拆回${batches.length ? `(${batches.length})` : ''}</span>
                 </button>`
           }
-        </div>
-
-        <div class="st-ps-collision-banner ${collisions.sameTitleCount || collisions.overlappingKeyCount ? 'has-warn' : 'is-clean'}">
           ${
-            checkedEntries.length === 0
-              ? '请在左侧勾选需要缝入的世界书条目'
-              : collisions.sameTitleCount || collisions.overlappingKeyCount
-                ? `⚠️ 撞车检测：所选条目与底板存在 <b>${collisions.sameTitleCount}</b> 条同名标题、<b>${collisions.overlappingKeyCount}</b> 条触发词重合`
-                : `✅ 撞车检测：所选 ${checkedEntries.length} 条目与目标底板无同名或触发词冲突`
+            draft?.dirty
+              ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="reset-wb-draft">重置</button>`
+              : ''
+          }
+          ${
+            isBlankBase
+              ? ''
+              : `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-wb">备份</button>`
           }
         </div>
 
-        <label class="st-ps-field-label">同名条目冲突处理方式</label>
-        <select class="text_pole st-ps-select" data-change="wb-conflict-strategy">
-          <option value="coexist" ${state.wbConflictStrategy === 'coexist' ? 'selected' : ''}>共存保留（自动重排不冲突新 UID，两边都保留）</option>
-          <option value="skip_same_title" ${state.wbConflictStrategy === 'skip_same_title' ? 'selected' : ''}>跳过同名标题项（保留底板原有条目）</option>
-          <option value="overwrite_same_title" ${state.wbConflictStrategy === 'overwrite_same_title' ? 'selected' : ''}>覆盖同名标题项（用新勾选条目替换底板同名项）</option>
-        </select>
-
-        <label class="checkbox_label">
-          <input type="checkbox" ${state.wbAddSourcePrefix ? 'checked' : ''} data-change="wb-add-prefix" />
-          <span>在条目标题前加上 <code>[来自:源名]</code> 标记</span>
-        </label>
-      </div>
-
-      <div class="st-ps-save-box">
-        <div class="st-ps-save-mode-tabs">
-          <button type="button" class="st-ps-seg-btn ${state.wbSaveMode === 'save_as' ? 'is-active' : ''}" data-action="set-wb-save-mode" data-save-mode="save_as">🛡️ 另存为新世界书（推荐）</button>
-          <button type="button" class="st-ps-seg-btn ${state.wbSaveMode === 'overwrite' ? 'is-active' : ''}" data-action="set-wb-save-mode" data-save-mode="overwrite" ${isBlankBase ? 'disabled' : ''}>⚡ 直接写入原世界书</button>
-        </div>
+        ${historyDrawerHtml}
 
         ${
-          state.wbSaveMode === 'save_as' || isBlankBase
-            ? `<div class="st-ps-inline-row">
-                <span class="st-ps-inline-label">新世界书名：</span>
-                <input type="text" class="text_pole st-ps-text-input" value="${escapeAttr(state.wbNewName)}" placeholder="输入新世界书名称…" data-input="wb-new-name" />
+          fromPresetConvert
+            ? `<div class="st-ps-bar-row st-ps-nowrap-row">
+                <select class="text_pole st-ps-ed-select" data-change="conv-to-wb-trigger">
+                  <option value="constant" ${state.convToWbTriggerMode === 'constant' ? 'selected' : ''}>转为常驻</option>
+                  <option value="keyword" ${state.convToWbTriggerMode === 'keyword' ? 'selected' : ''}>转为关键词</option>
+                </select>
+                ${
+                  state.convToWbTriggerMode === 'keyword'
+                    ? `<input type="text" class="text_pole st-ps-search" placeholder="触发词（留空用标题）" value="${escapeAttr(state.convToWbDefaultKey)}" data-input="conv-to-wb-key" />`
+                    : ''
+                }
+                <select class="text_pole st-ps-select" data-change="conv-to-wb-pos">
+                  <option value="auto" ${state.convToWbPositionMode === 'auto' ? 'selected' : ''}>保留 @D 深度，其余角色后</option>
+                  <option value="0" ${state.convToWbPositionMode === '0' ? 'selected' : ''}>统一设为角色前</option>
+                  <option value="1" ${state.convToWbPositionMode === '1' ? 'selected' : ''}>统一设为角色后</option>
+                  <option value="4" ${state.convToWbPositionMode === '4' ? 'selected' : ''}>统一设为 @D 深度</option>
+                </select>
+                ${
+                  state.convToWbPositionMode === '4'
+                    ? `<input type="number" min="0" max="99" class="text_pole st-ps-ed-depth" value="${state.convToWbDepth}" data-input="conv-to-wb-depth" />`
+                    : ''
+                }
               </div>`
-            : `<div class="st-ps-warn-note">将直接更新原世界书「<b>${escapeHtml(state.wbTargetName)}</b>」，建议先点「备份原书」。</div>`
-        }
-
-        <div class="st-ps-cta-row">
-          <button type="button" class="menu_button interactable st-ps-primary-btn st-ps-cta-main" data-action="execute-wb-stitch" ${checkedEntries.length === 0 ? 'disabled' : ''}>
-            <i class="fa-solid fa-book-medical"></i>
-            <span>${state.wbSaveMode === 'save_as' || isBlankBase ? '另存为新世界书' : '缝入原世界书'}（已选 ${checkedEntries.length} 条）</span>
-          </button>
-          <button type="button" class="menu_button interactable st-ps-btn-secondary" data-action="download-stitched-wb" ${checkedEntries.length === 0 ? 'disabled' : ''}>
-            <i class="fa-solid fa-file-arrow-down"></i> 仅下载 JSON
-          </button>
-        </div>
-      </div>
-
-      <div class="st-ps-subpanel">
-        <div class="st-ps-subpanel-title">🧵 已缝入来源批次（一键按来源整包拆回）</div>
-        <div class="st-ps-batches-list">${batchesHtml}</div>
-      </div>
-
-      <div class="st-ps-subpanel">
-        <div class="st-ps-subpanel-title">📋 底板条目预览（现有 ${baseItems.length} 条）</div>
-        <div class="st-ps-order-preview">${previewRows || '<div class="st-ps-muted-note">暂无条目</div>'}</div>
-      </div>
-    </div>
-  `;
-}
-
-function renderPresetToWorldbookTargetPaneHtml() {
-  const checkedModules = getCheckedPresetModulesInOrder();
-  const wbTargetOpts = state.hostWorldbookNames
-    .map(
-      (n) =>
-        `<option value="${escapeAttr(n)}" ${n === state.convToWbTargetName ? 'selected' : ''}>📚 ${escapeHtml(n)}</option>`
-    )
-    .join('');
-
-  return `
-    <div class="st-ps-pane-card">
-      <div class="st-ps-pane-header">
-        <div class="st-ps-step-title">② 配置预设 ➔ 世界书转换规则并保存</div>
-      </div>
-
-      <div class="st-ps-form-block">
-        <div class="st-ps-tip-box">
-          适合把大预设里的<b>局部文风、画风、小剧场、状态栏规则</b>单独抽成世界书，按角色或按 User 人设灵活挂载开关！
-        </div>
-
-        <label class="st-ps-field-label">转换后的世界书触发灯态</label>
-        <select class="text_pole st-ps-select" data-change="conv-to-wb-trigger">
-          <option value="constant" ${state.convToWbTriggerMode === 'constant' ? 'selected' : ''}>🔵 全部设为常驻蓝灯（推荐，挂载世界书即生效）</option>
-          <option value="keyword" ${state.convToWbTriggerMode === 'keyword' ? 'selected' : ''}>🟢 设为关键词绿灯（按关键词激活）</option>
-        </select>
-
-        ${
-          state.convToWbTriggerMode === 'keyword'
-            ? `<div class="st-ps-inline-row">
-                <span class="st-ps-inline-label">默认触发词：</span>
-                <input type="text" class="text_pole st-ps-text-input" value="${escapeAttr(state.convToWbDefaultKey)}" placeholder="留空则自动用各模块标题做触发词（多个词用逗号隔开）" data-input="conv-to-wb-key" />
-              </div>`
-            : ''
-        }
-
-        <label class="st-ps-field-label">注入位置与深度映射</label>
-        <select class="text_pole st-ps-select" data-change="conv-to-wb-pos">
-          <option value="auto" ${state.convToWbPositionMode === 'auto' ? 'selected' : ''}>智能映射（原预设 @D 深度项保留深度与 Role，其余设为【角色定义后】）</option>
-          <option value="0" ${state.convToWbPositionMode === '0' ? 'selected' : ''}>统一设为【角色定义前 (Before Char)】</option>
-          <option value="1" ${state.convToWbPositionMode === '1' ? 'selected' : ''}>统一设为【角色定义后 (After Char)】</option>
-          <option value="4" ${state.convToWbPositionMode === '4' ? 'selected' : ''}>统一设为【@D 指定深度注入】</option>
-        </select>
-
-        ${
-          state.convToWbPositionMode === '4'
-            ? `<div class="st-ps-inline-row">
-                <span class="st-ps-inline-label">指定 @D 深度：</span>
-                <input type="number" min="0" max="99" class="text_pole st-ps-num-input" value="${state.convToWbDepth}" data-input="conv-to-wb-depth" />
-              </div>`
-            : ''
+            : collisions.sameTitleCount || collisions.overlappingKeyCount
+              ? `<div class="st-ps-bar-row st-ps-nowrap-row">
+                  <span class="st-ps-collision-inline">撞车：${collisions.sameTitleCount} 同名 / ${collisions.overlappingKeyCount} 词重合</span>
+                  <select class="text_pole st-ps-select" data-change="wb-conflict-strategy">
+                    <option value="coexist" ${state.wbConflictStrategy === 'coexist' ? 'selected' : ''}>同名共存（自动新 UID）</option>
+                    <option value="skip_same_title" ${state.wbConflictStrategy === 'skip_same_title' ? 'selected' : ''}>跳过同名条目</option>
+                    <option value="overwrite_same_title" ${state.wbConflictStrategy === 'overwrite_same_title' ? 'selected' : ''}>覆盖同名条目</option>
+                  </select>
+                </div>`
+              : ''
         }
       </div>
 
-      <div class="st-ps-save-box">
-        <div class="st-ps-save-mode-tabs">
-          <button type="button" class="st-ps-seg-btn ${state.convToWbSaveMode === 'new_wb' ? 'is-active' : ''}" data-action="set-conv-wb-save-mode" data-save-mode="new_wb">✨ 生成全新世界书（推荐）</button>
-          <button type="button" class="st-ps-seg-btn ${state.convToWbSaveMode === 'append_wb' ? 'is-active' : ''}" data-action="set-conv-wb-save-mode" data-save-mode="append_wb" ${state.hostWorldbookNames.length === 0 ? 'disabled' : ''}>➕ 追加缝入已有世界书</button>
-        </div>
+      <div class="st-ps-list" data-scroll-id="right-wb">
+        ${listRowsHtml}
+      </div>
 
-        ${
-          state.convToWbSaveMode === 'new_wb'
-            ? `<div class="st-ps-inline-row">
-                <span class="st-ps-inline-label">新世界书名：</span>
-                <input type="text" class="text_pole st-ps-text-input" value="${escapeAttr(state.convToWbNewName)}" placeholder="输入生成的世界书名称…" data-input="conv-to-wb-new-name" />
-              </div>`
-            : `<div class="st-ps-inline-row">
-                <span class="st-ps-inline-label">追加到：</span>
-                <select class="text_pole st-ps-select" data-change="conv-to-wb-target-select">${wbTargetOpts}</select>
-              </div>`
-        }
-
-        <div class="st-ps-cta-row">
-          <button type="button" class="menu_button interactable st-ps-primary-btn st-ps-cta-main" data-action="execute-preset-to-wb" ${checkedModules.length === 0 ? 'disabled' : ''}>
-            <i class="fa-solid fa-right-left"></i>
-            <span>立即转为世界书并保存（已选 ${checkedModules.length} 项）</span>
-          </button>
-          <button type="button" class="menu_button interactable st-ps-btn-secondary" data-action="download-preset-to-wb" ${checkedModules.length === 0 ? 'disabled' : ''}>
-            <i class="fa-solid fa-file-arrow-down"></i> 仅下载世界书 JSON
+      <div class="st-ps-footer">
+        <div class="st-ps-footer-single">
+          <select class="text_pole st-ps-ed-select" data-change="wb-save-mode-select" ${isBlankBase ? 'disabled' : ''}>
+            <option value="save_as" ${state.wbSaveMode === 'save_as' || isBlankBase ? 'selected' : ''}>另存新世界书</option>
+            <option value="overwrite" ${state.wbSaveMode === 'overwrite' && !isBlankBase ? 'selected' : ''}>覆盖原世界书</option>
+          </select>
+          ${
+            state.wbSaveMode === 'save_as' || isBlankBase
+              ? `<input type="text" class="text_pole st-ps-save-input" value="${escapeAttr(state.wbNewName)}" placeholder="输入新世界书名…" data-input="wb-new-name" />`
+              : `<span class="st-ps-muted st-ps-ellipsis" style="flex:1;">覆盖：${escapeHtml(state.wbTargetName)}</span>`
+          }
+          <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="${fromPresetConvert ? 'download-preset-to-wb' : 'download-stitched-wb'}" ${!draft ? 'disabled' : ''}>导出</button>
+          <button type="button" class="menu_button interactable st-ps-btn-accent st-ps-save-btn" data-action="${fromPresetConvert ? 'execute-preset-to-wb' : 'execute-wb-stitch'}" ${!canSave ? 'disabled' : ''}>
+            <span>${state.wbSaveMode === 'save_as' || isBlankBase ? '另存世界书' : '保存'}</span>
           </button>
         </div>
       </div>
@@ -2670,142 +2938,112 @@ function renderWorkbenchModal() {
   const modal = document.getElementById('st_ps_workbench_modal');
   if (!modal) return;
 
-  // 保存左右滚动条位置防止重绘跳顶
-  const prevScrolls = [];
-  modal.querySelectorAll('.st-ps-scroll-list, .st-ps-order-preview').forEach((el, idx) => {
-    prevScrolls[idx] = el.scrollTop;
+  const savedScrolls = new Map();
+  modal.querySelectorAll('[data-scroll-id]').forEach((el) => {
+    savedScrolls.set(el.getAttribute('data-scroll-id'), el.scrollTop);
   });
 
   syncDefaultSelections();
 
-  const activeSelectedCount =
-    state.mode === 'preset' || (state.mode === 'convert' && state.convertDir === 'preset_to_wb')
-      ? getCheckedPresetModulesInOrder().length
-      : getCheckedWorldbookEntriesInOrder().length;
+  const activeSelectedCount = isUsingPresetSource()
+    ? getCheckedPresetModulesInOrder().length
+    : getCheckedWorldbookEntriesInOrder().length;
 
   let leftHtml = '';
   let rightHtml = '';
 
   if (state.mode === 'preset') {
-    leftHtml = renderPresetSourcePaneHtml({ forConvert: false });
+    leftHtml = renderPresetSourcePaneHtml();
     rightHtml = renderPresetTargetPaneHtml({ fromWorldbookConvert: false });
   } else if (state.mode === 'worldbook') {
-    leftHtml = renderWorldbookSourcePaneHtml({ forConvert: false });
-    rightHtml = renderWorldbookTargetPaneHtml();
+    leftHtml = renderWorldbookSourcePaneHtml();
+    rightHtml = renderWorldbookTargetPaneHtml({ fromPresetConvert: false });
+  } else if (state.convertDir === 'preset_to_wb') {
+    leftHtml = renderPresetSourcePaneHtml();
+    rightHtml = renderWorldbookTargetPaneHtml({ fromPresetConvert: true });
   } else {
-    if (state.convertDir === 'preset_to_wb') {
-      leftHtml = renderPresetSourcePaneHtml({ forConvert: true });
-      rightHtml = renderPresetToWorldbookTargetPaneHtml();
-    } else {
-      leftHtml = renderWorldbookSourcePaneHtml({ forConvert: true });
-      rightHtml = renderPresetTargetPaneHtml({ fromWorldbookConvert: true });
-    }
+    leftHtml = renderWorldbookSourcePaneHtml();
+    rightHtml = renderPresetTargetPaneHtml({ fromWorldbookConvert: true });
   }
 
   const updateBannerHtml =
     state.updateAvailable && !state.updateDismissedThisSession
       ? `
-      <div class="st-ps-update-banner">
-        <div class="st-ps-update-text">
-          <i class="fa-solid fa-circle-up"></i>
-          <span>发现《预设与世界书缝合管理》有新版本更新！点击右侧即可原位拉取并自动清缓存生效。</span>
-        </div>
-        <div class="st-ps-update-btns">
-          <button type="button" class="menu_button interactable st-ps-primary-btn st-ps-mini-btn" data-action="perform-self-update" ${state.isUpdatingExtension ? 'disabled' : ''}>
-            ${state.isUpdatingExtension ? '正在更新…' : '立即一键更新'}
+      <div class="st-ps-update-bar">
+        <span>检测到新版本可用，支持一键更新并刷新缓存</span>
+        <div class="st-ps-update-acts">
+          <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-accent" data-action="perform-self-update" ${state.isUpdatingExtension ? 'disabled' : ''}>
+            ${state.isUpdatingExtension ? '正在更新…' : '立即更新'}
           </button>
-          <button type="button" class="menu_button interactable st-ps-mini-btn" data-action="dismiss-update-banner">稍后</button>
+          <button type="button" class="st-ps-link-btn" data-action="dismiss-update-banner">忽略</button>
         </div>
-      </div>
-    `
+      </div>`
       : '';
 
-  const convertDirSubbar =
-    state.mode === 'convert'
-      ? `
-      <div class="st-ps-convert-subbar">
-        <button type="button" class="st-ps-seg-btn ${state.convertDir === 'preset_to_wb' ? 'is-active' : ''}" data-action="set-convert-dir" data-dir="preset_to_wb">
-          📤 预设模块 ➔ 转为世界书
-        </button>
-        <button type="button" class="st-ps-seg-btn ${state.convertDir === 'wb_to_preset' ? 'is-active' : ''}" data-action="set-convert-dir" data-dir="wb_to_preset">
-          📥 世界书条目 ➔ 缝入预设
-        </button>
-      </div>
-    `
-      : '';
+  const draftDirtyCount = isUsingPresetTarget()
+    ? state.presetDraft?.stagedMeta?.size || 0
+    : state.wbDraft?.stagedMeta?.size || 0;
 
   modal.innerHTML = `
-    <div class="st-ps-modal-backdrop" data-action="backdrop-close">
-      <div class="st-ps-modal-window" role="dialog" aria-modal="true" aria-label="预设与世界书缝合管理">
-        <div class="st-ps-topbar">
-          <div class="st-ps-brand">
+    <div class="st-ps-backdrop" data-action="backdrop-close">
+      <div class="st-ps-window" role="dialog" aria-modal="true" aria-label="预设与世界书缝合管理">
+        <div class="st-ps-header">
+          <div class="st-ps-title">
             <i class="fa-solid fa-scissors"></i>
-            <span class="st-ps-brand-title">预设与世界书缝合管理</span>
-            <span class="st-ps-ver-pill">v${CURRENT_EXT_VERSION}</span>
+            <span>预设与世界书缝合管理</span>
+            <span class="st-ps-ver">v${CURRENT_EXT_VERSION}</span>
           </div>
 
-          <div class="st-ps-mode-tabs" role="tablist">
-            <button type="button" role="tab" class="st-ps-mode-tab ${state.mode === 'preset' ? 'is-active' : ''}" data-action="switch-mode" data-mode="preset">
-              🧩 缝预设
-            </button>
-            <button type="button" role="tab" class="st-ps-mode-tab ${state.mode === 'worldbook' ? 'is-active' : ''}" data-action="switch-mode" data-mode="worldbook">
-              📚 缝世界书
-            </button>
-            <button type="button" role="tab" class="st-ps-mode-tab ${state.mode === 'convert' ? 'is-active' : ''}" data-action="switch-mode" data-mode="convert">
-              🔄 预设 ↔ 世界书互转
-            </button>
+          <div class="st-ps-header-center">
+            <div class="st-ps-nav" role="tablist">
+              <button type="button" role="tab" class="st-ps-nav-btn ${state.mode === 'preset' ? 'is-active' : ''}" data-action="switch-mode" data-mode="preset">缝预设</button>
+              <button type="button" role="tab" class="st-ps-nav-btn ${state.mode === 'worldbook' ? 'is-active' : ''}" data-action="switch-mode" data-mode="worldbook">缝世界书</button>
+              <button type="button" role="tab" class="st-ps-nav-btn ${state.mode === 'convert' && state.convertDir === 'preset_to_wb' ? 'is-active' : ''}" data-action="switch-mode" data-mode="convert" data-dir="preset_to_wb">预设 → 世界书</button>
+              <button type="button" role="tab" class="st-ps-nav-btn ${state.mode === 'convert' && state.convertDir === 'wb_to_preset' ? 'is-active' : ''}" data-action="switch-mode" data-mode="convert" data-dir="wb_to_preset">世界书 → 预设</button>
+            </div>
           </div>
 
-          <div class="st-ps-top-actions">
-            <button type="button" class="menu_button interactable st-ps-icon-btn" data-action="refresh-host-lists" title="重新读取酒馆预设与世界书列表">
+          <div class="st-ps-header-right">
+            <button type="button" class="menu_button interactable st-ps-head-icon" data-action="refresh-host-lists" title="重新加载列表">
               <i class="fa-solid fa-rotate"></i>
             </button>
-            <button type="button" class="menu_button interactable st-ps-icon-btn st-ps-close-btn" data-action="close-workbench" title="关闭工作台">
+            <button type="button" class="menu_button interactable st-ps-head-icon" data-action="close-workbench" title="关闭">
               <i class="fa-solid fa-xmark"></i>
             </button>
           </div>
         </div>
 
         ${updateBannerHtml}
-        ${convertDirSubbar}
 
-        <div class="st-ps-mobile-steps">
-          <button type="button" class="st-ps-mobile-step-btn ${state.mobilePane === 'left' ? 'is-active' : ''}" data-action="set-mobile-pane" data-pane="left">
-            ① 挑素材（已选 ${activeSelectedCount}）
+        <div class="st-ps-mobile-tabs">
+          <button type="button" class="st-ps-mob-tab ${state.mobilePane === 'left' ? 'is-active' : ''}" data-action="set-mobile-pane" data-pane="left">
+            来源列表${activeSelectedCount ? ` (已选 ${activeSelectedCount})` : ''}
           </button>
-          <button type="button" class="st-ps-mobile-step-btn ${state.mobilePane === 'right' ? 'is-active' : ''}" data-action="set-mobile-pane" data-pane="right">
-            ② 底板配置与保存
+          <button type="button" class="st-ps-mob-tab ${state.mobilePane === 'right' ? 'is-active' : ''}" data-action="set-mobile-pane" data-pane="right">
+            目标排布与保存${draftDirtyCount ? ` (+${draftDirtyCount})` : ''}
           </button>
         </div>
 
-        <div class="st-ps-columns" data-mobile-pane="${escapeAttr(state.mobilePane)}">
+        <div class="st-ps-body" data-mobile-pane="${escapeAttr(state.mobilePane)}">
           <div class="st-ps-col st-ps-col-left">${leftHtml}</div>
           <div class="st-ps-col st-ps-col-right">${rightHtml}</div>
         </div>
-
-        ${
-          state.mobilePane === 'left' && activeSelectedCount > 0
-            ? `<div class="st-ps-mobile-next-bar">
-                <span>已勾选 <b>${activeSelectedCount}</b> 项素材</span>
-                <button type="button" class="menu_button interactable st-ps-primary-btn st-ps-mini-btn" data-action="set-mobile-pane" data-pane="right">
-                  下一步：选底板并保存 <i class="fa-solid fa-arrow-right"></i>
-                </button>
-              </div>`
-            : ''
-        }
 
         <input id="st_ps_hidden_file_input" type="file" accept=".json,application/json" multiple hidden />
       </div>
     </div>
   `;
 
-  modal.querySelectorAll('.st-ps-scroll-list, .st-ps-order-preview').forEach((el, idx) => {
-    if (prevScrolls[idx]) el.scrollTop = prevScrolls[idx];
+  modal.querySelectorAll('[data-scroll-id]').forEach((el) => {
+    const key = el.getAttribute('data-scroll-id');
+    if (savedScrolls.has(key)) {
+      el.scrollTop = savedScrolls.get(key);
+    }
   });
 }
 
 /* ============================================================================
- * 交互动作处理（缝合、另存、互转、拆回、外部文件导入）
+ * 业务动作执行：分步插入草稿、一次性保存、一键按来源拆回
  * ========================================================================== */
 
 async function openWorkbenchModal(initialMode = null) {
@@ -2825,7 +3063,10 @@ async function openWorkbenchModal(initialMode = null) {
   modal.hidden = false;
 
   syncDefaultSelections();
-  await ensureActiveWorldbooksHydrated();
+  renderWorkbenchModal();
+  await ensureActiveResourcesHydrated();
+  resetPresetDraftFromHost(false);
+  resetWbDraftFromHost(false);
   renderWorkbenchModal();
 }
 
@@ -2868,115 +3109,198 @@ async function handleExternalJsonFilesSelected(fileList, expectedKind) {
     state.presetSourceType = 'external';
     state.presetSourceKey = loadedPresetId;
     state.selectedPresetItemIds.clear();
-    state.presetNewNameDirty = false;
     if (state.mode === 'worldbook') {
       state.mode = 'preset';
-      notifyToast('info', '识别为 Chat Completion 预设 JSON，已自动切至「缝预设」页签！');
-    } else {
-      notifyToast('success', `成功免导入拆解 ${okCount} 个外部预设文件！`);
     }
   } else if (loadedWbId) {
     state.wbSourceType = 'external';
     state.wbSourceKey = loadedWbId;
     state.selectedWbItemUids.clear();
-    state.wbNewNameDirty = false;
     if (state.mode === 'preset') {
       state.mode = 'worldbook';
-      notifyToast('info', '识别为世界书/角色卡内嵌书 JSON，已自动切至「缝世界书」页签！');
-    } else {
-      notifyToast('success', `成功免导入拆解 ${okCount} 个外部世界书/角色卡文件！`);
     }
   }
 
-  await ensureActiveWorldbooksHydrated();
+  await ensureActiveResourcesHydrated();
   renderWorkbenchModal();
 }
 
-async function executePresetStitch({ fromWorldbook = false, downloadOnly = false } = {}) {
-  const checkedModules = fromWorldbook
+function stageCheckedItemsIntoTargetPreset({ fromWorldbook = false } = {}) {
+  const modules = fromWorldbook
     ? convertWorldbookEntriesToPresetModules(getCheckedWorldbookEntriesInOrder(), {
         positionMode: state.convToPresetPositionMode,
         customDepth: state.convToPresetDepth,
       })
     : getCheckedPresetModulesInOrder();
 
-  if (checkedModules.length === 0) {
-    notifyToast('warning', '请先在左侧勾选至少 1 个条目！');
-    return;
-  }
-
-  const basePreset = readHostOpenAiPreset(state.presetTargetName);
-  if (!basePreset) {
-    notifyToast('error', '未读取到目标底板预设，请先选择一个有效底板预设。');
-    return;
-  }
+  if (modules.length === 0) return 0;
 
   const sourceTitle = fromWorldbook
     ? getActiveWorldbookSourceTitle() || '世界书互转'
     : getActivePresetSourceTitle() || '外部预设';
-  const anchorId = fromWorldbook ? state.convToPresetAnchorId : state.presetAnchorId;
 
-  const { nextPreset, createdIds, createdNames } = stitchItemsIntoPresetData(
-    basePreset,
-    checkedModules,
-    {
-      anchorId,
-      defaultEnable: state.presetDefaultEnable,
-      sourceName: sourceTitle,
-      addSourcePrefix: state.presetAddSourcePrefix,
-    }
-  );
+  const created = insertModulesIntoPresetDraft(modules, {
+    sourceName: sourceTitle,
+    sourceKind: fromWorldbook ? 'worldbook_convert' : 'preset',
+  });
+
+  if (fromWorldbook) state.selectedWbItemUids.clear();
+  else state.selectedPresetItemIds.clear();
+
+  return created.length;
+}
+
+function stageCheckedItemsIntoTargetWb({ fromPreset = false } = {}) {
+  const entries = fromPreset
+    ? convertPresetModulesToWorldbookEntries(getCheckedPresetModulesInOrder(), {
+        triggerMode: state.convToWbTriggerMode,
+        defaultKeyword: state.convToWbDefaultKey,
+        positionMode: state.convToWbPositionMode,
+        customDepth: state.convToWbDepth,
+      })
+    : getCheckedWorldbookEntriesInOrder();
+
+  if (entries.length === 0) return { count: 0, skippedCount: 0, overwrittenCount: 0 };
+
+  const sourceTitle = fromPreset
+    ? `${getActivePresetSourceTitle() || '预设'} (预设转入)`
+    : getActiveWorldbookSourceTitle() || '外部世界书';
+
+  const res = insertEntriesIntoWbDraft(entries, {
+    sourceName: sourceTitle,
+    sourceKind: fromPreset ? 'preset_convert' : 'worldbook',
+  });
+
+  if (fromPreset) state.selectedPresetItemIds.clear();
+  else state.selectedWbItemUids.clear();
+
+  return {
+    count: res.createdUids.length,
+    skippedCount: res.skippedCount,
+    overwrittenCount: res.overwrittenCount,
+  };
+}
+
+async function commitPresetDraftSave({ fromWorldbook = false, downloadOnly = false } = {}) {
+  resetPresetDraftFromHost(false);
+  if (!state.presetDraft) {
+    notifyToast('error', '未找到可用的目标预设底板');
+    return;
+  }
+
+  // 若用户左侧勾了条目但没先点「插入此处」，直接按当前锚点自动插入再保存，一步到位
+  const autoInserted = stageCheckedItemsIntoTargetPreset({ fromWorldbook });
+  if (!downloadOnly && !state.presetDraft.dirty && autoInserted === 0) {
+    notifyToast('warning', '请先从左侧勾选或插入条目，或在右侧调整顺序后再保存');
+    return;
+  }
 
   const desiredName =
     state.presetSaveMode === 'save_as'
-      ? sanitizeFileStem(state.presetNewName, `${state.presetTargetName}_缝合版`)
+      ? sanitizeFileStem(state.presetNewName, `${state.presetTargetName}_缝合`)
       : state.presetTargetName;
 
+  const finalPayload = ensureValidOpenAiPresetStructure(deepClone(state.presetDraft.data));
+
   if (downloadOnly) {
-    downloadJsonFile(`${desiredName}.json`, nextPreset);
-    notifyToast('success', `已导出缝合预设文件「${desiredName}.json」！`);
+    downloadJsonFile(`${desiredName}.json`, finalPayload);
+    renderWorkbenchModal();
     return;
   }
 
   if (state.presetSaveMode === 'overwrite') {
     const ok = await confirmUserAction(
-      '确认直接写入原底板预设？',
-      `即将把 <b>${createdIds.length}</b> 个模块直接写入原预设「<b>${escapeHtml(state.presetTargetName)}</b>」。<br/>写入后仍可在下方「来源批次」中一键整包拆回。`,
-      { okText: '确认写入原预设' }
+      '确认覆盖原预设？',
+      `即将把当前排布直接保存到原预设「<b>${escapeHtml(state.presetTargetName)}</b>」。`,
+      { okText: '确认保存' }
     );
-    if (!ok) return;
+    if (!ok) {
+      renderWorkbenchModal();
+      return;
+    }
   }
 
   try {
-    const savedName = await saveHostOpenAiPreset(desiredName, nextPreset, {
+    const prevBaseName = state.presetTargetName;
+    const savedName = await saveHostOpenAiPreset(desiredName, finalPayload, {
       switchActive: state.presetSwitchActiveAfterSave,
     });
 
-    recordPresetStitchBatch({
-      basePresetName: state.presetTargetName,
-      savedPresetName: savedName,
-      sourceName: sourceTitle,
-      sourceKind: fromWorldbook ? 'worldbook_convert' : 'preset',
-      createdIds,
-      createdNames,
-      finalPresetData: nextPreset,
-    });
+    if (state.presetDraft.stagedMeta.size > 0) {
+      commitStagedPresetLedgerBatches({
+        basePresetName: prevBaseName,
+        savedPresetName: savedName,
+        stagedMeta: state.presetDraft.stagedMeta,
+        finalPresetData: finalPayload,
+      });
+    }
 
     state.presetTargetName = savedName;
     state.presetNewNameDirty = false;
-    if (fromWorldbook) {
-      state.selectedWbItemUids.clear();
-    } else {
-      state.selectedPresetItemIds.clear();
-    }
-
-    notifyToast(
-      'success',
-      `已成功将 ${createdIds.length} 个模块缝入预设「${savedName}」，并已登记来源拆线台账！`
-    );
+    resetPresetDraftFromHost(true);
+    notifyToast('success', `已保存预设「${savedName}」`);
     renderWorkbenchModal();
   } catch (err) {
     notifyToast('error', `保存预设失败：${err?.message || err}`);
+  }
+}
+
+async function commitWbDraftSave({ fromPreset = false, downloadOnly = false } = {}) {
+  resetWbDraftFromHost(false);
+  if (!state.wbDraft) return;
+
+  const autoRes = stageCheckedItemsIntoTargetWb({ fromPreset });
+  if (!downloadOnly && !state.wbDraft.dirty && autoRes.count === 0) {
+    notifyToast('warning', '请先从左侧勾选或插入条目，或在右侧调整后再保存');
+    return;
+  }
+
+  const isBlankBase = state.wbTargetName === '__NEW_BLANK__';
+  const saveAs = isBlankBase || state.wbSaveMode === 'save_as';
+  const desiredName = saveAs
+    ? sanitizeFileStem(state.wbNewName, '缝合世界书')
+    : state.wbTargetName;
+
+  syncWbDraftOrdersFromUidOrder();
+  const finalWorld = ensureValidWorldbookObject(deepClone(state.wbDraft.data));
+
+  if (downloadOnly) {
+    downloadJsonFile(`${desiredName}.json`, finalWorld);
+    renderWorkbenchModal();
+    return;
+  }
+
+  if (!saveAs) {
+    const ok = await confirmUserAction(
+      '确认覆盖原世界书？',
+      `即将直接保存修改到世界书「<b>${escapeHtml(state.wbTargetName)}</b>」。`,
+      { okText: '确认保存' }
+    );
+    if (!ok) {
+      renderWorkbenchModal();
+      return;
+    }
+  }
+
+  try {
+    const prevBase = state.wbTargetName;
+    if (state.wbDraft.stagedMeta.size > 0) {
+      commitStagedWbLedgerBatches({
+        baseBookName: prevBase,
+        savedBookName: desiredName,
+        stagedMeta: state.wbDraft.stagedMeta,
+        finalWorldData: finalWorld,
+      });
+    }
+    const savedBookName = await saveHostWorldbook(desiredName, finalWorld);
+
+    state.wbTargetName = savedBookName;
+    state.wbNewNameDirty = false;
+    resetWbDraftFromHost(true);
+    notifyToast('success', `已保存世界书「${savedBookName}」`);
+    renderWorkbenchModal();
+  } catch (err) {
+    notifyToast('error', `保存世界书失败：${err?.message || err}`);
   }
 }
 
@@ -2987,9 +3311,9 @@ async function handleUnstitchPresetBatch(batchId) {
   if (!batch) return;
 
   const ok = await confirmUserAction(
-    '确认按来源整包拆回？',
-    `即将从预设「<b>${escapeHtml(targetName)}</b>」中整包移除来自「<b>${escapeHtml(batch.sourceName)}</b>」的 <b>${batch.itemIds.length}</b> 个模块，不影响底板其他原生内容。`,
-    { okText: '确认整包拆回', danger: true }
+    '拆回该来源批次？',
+    `将从预设「<b>${escapeHtml(targetName)}</b>」中移除来自「<b>${escapeHtml(batch.sourceName)}</b>」的 ${batch.itemIds.length} 个条目。`,
+    { okText: '确认拆回', danger: true }
   );
   if (!ok) return;
 
@@ -3001,115 +3325,11 @@ async function handleUnstitchPresetBatch(batchId) {
     const isActive = getActiveOpenAiPresetName() === targetName;
     await saveHostOpenAiPreset(targetName, nextPreset, { switchActive: isActive });
     removePresetBatchRecord(targetName, batchId);
-    notifyToast('success', `已从「${targetName}」干净拆回 ${removedCount} 个模块！`);
+    resetPresetDraftFromHost(true);
+    notifyToast('success', `已从「${targetName}」拆回 ${removedCount} 个条目`);
     renderWorkbenchModal();
   } catch (err) {
-    notifyToast('error', `拆回批次失败：${err?.message || err}`);
-  }
-}
-
-async function handleMoveBasePresetItem(itemId, direction) {
-  const targetName = state.presetTargetName;
-  const curPreset = readHostOpenAiPreset(targetName);
-  if (!curPreset) return;
-
-  const nextPreset = ensureValidOpenAiPresetStructure(curPreset);
-  let moved = false;
-
-  for (const bucket of nextPreset.prompt_order) {
-    if (!Array.isArray(bucket?.order)) continue;
-    const idx = bucket.order.findIndex((o) => String(o?.identifier || '') === itemId);
-    if (idx < 0) continue;
-    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-    if (swapIdx < 0 || swapIdx >= bucket.order.length) continue;
-    const tmp = bucket.order[idx];
-    bucket.order[idx] = bucket.order[swapIdx];
-    bucket.order[swapIdx] = tmp;
-    moved = true;
-  }
-
-  if (!moved) return;
-  const isActive = getActiveOpenAiPresetName() === targetName;
-  await saveHostOpenAiPreset(targetName, nextPreset, { switchActive: isActive });
-  renderWorkbenchModal();
-}
-
-async function executeWorldbookStitch({ downloadOnly = false } = {}) {
-  const checkedEntries = getCheckedWorldbookEntriesInOrder();
-  if (checkedEntries.length === 0) {
-    notifyToast('warning', '请先在左侧勾选至少 1 条世界书条目！');
-    return;
-  }
-
-  const isBlankBase = state.wbTargetName === '__NEW_BLANK__';
-  const baseWorld = isBlankBase
-    ? { entries: {} }
-    : await readHostWorldbook(state.wbTargetName);
-
-  const sourceTitle = getActiveWorldbookSourceTitle() || '外部世界书';
-  const batchId = `wbatch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-
-  const { nextWorld, createdUids, createdNames, skippedCount, overwrittenCount } =
-    stitchEntriesIntoWorldbookData(baseWorld, checkedEntries, {
-      conflictStrategy: state.wbConflictStrategy,
-      sourceName: sourceTitle,
-      addSourcePrefix: state.wbAddSourcePrefix,
-      batchId,
-    });
-
-  const saveAs = isBlankBase || state.wbSaveMode === 'save_as';
-  const desiredName = saveAs
-    ? sanitizeFileStem(state.wbNewName, '缝合世界书')
-    : state.wbTargetName;
-
-  if (downloadOnly) {
-    downloadJsonFile(`${desiredName}.json`, nextWorld);
-    notifyToast('success', `已导出世界书「${desiredName}.json」！`);
-    return;
-  }
-
-  if (!saveAs) {
-    const ok = await confirmUserAction(
-      '确认直接写入原世界书？',
-      `即将更新世界书「<b>${escapeHtml(state.wbTargetName)}</b>」（新增/更新 <b>${createdUids.length}</b> 条${skippedCount ? `，跳过同名 ${skippedCount} 条` : ''}）。`,
-      { okText: '确认写入原世界书' }
-    );
-    if (!ok) return;
-  }
-
-  try {
-    const savedBookName = await saveHostWorldbook(desiredName, nextWorld);
-    if (createdUids.length > 0) {
-      recordWorldbookStitchBatch({
-        baseBookName: state.wbTargetName,
-        savedBookName,
-        sourceName: sourceTitle,
-        sourceKind: 'worldbook',
-        batchId,
-        createdUids,
-        createdNames,
-        finalWorldData: nextWorld,
-      });
-    }
-
-    state.wbTargetName = savedBookName;
-    state.wbNewNameDirty = false;
-    state.selectedWbItemUids.clear();
-
-    const extraNote = [
-      overwrittenCount ? `覆盖同名 ${overwrittenCount} 条` : '',
-      skippedCount ? `跳过同名 ${skippedCount} 条` : '',
-    ]
-      .filter(Boolean)
-      .join('，');
-
-    notifyToast(
-      'success',
-      `世界书「${savedBookName}」保存成功（缝入 ${createdUids.length} 条${extraNote ? `，${extraNote}` : ''}）！`
-    );
-    renderWorkbenchModal();
-  } catch (err) {
-    notifyToast('error', `保存世界书失败：${err?.message || err}`);
+    notifyToast('error', `拆回失败：${err?.message || err}`);
   }
 }
 
@@ -3121,9 +3341,9 @@ async function handleUnstitchWorldbookBatch(batchId) {
   if (!batch) return;
 
   const ok = await confirmUserAction(
-    '确认按来源整包拆回世界书条目？',
-    `即将从世界书「<b>${escapeHtml(bookName)}</b>」中移除来自「<b>${escapeHtml(batch.sourceName)}</b>」的 <b>${batch.uids.length}</b> 条设定，不影响其他条目。`,
-    { okText: '确认整包拆回', danger: true }
+    '拆回该来源批次？',
+    `将从世界书「<b>${escapeHtml(bookName)}</b>」中移除来自「<b>${escapeHtml(batch.sourceName)}</b>」的 ${batch.uids.length} 条设定。`,
+    { okText: '确认拆回', danger: true }
   );
   if (!ok) return;
 
@@ -3136,83 +3356,16 @@ async function handleUnstitchWorldbookBatch(batchId) {
     );
     await saveHostWorldbook(bookName, nextWorld);
     removeWorldbookBatchRecord(bookName, batchId);
-    notifyToast('success', `已从世界书「${bookName}」干净拆回 ${removedCount} 条设定！`);
+    resetWbDraftFromHost(true);
+    notifyToast('success', `已从「${bookName}」拆回 ${removedCount} 条设定`);
     renderWorkbenchModal();
   } catch (err) {
-    notifyToast('error', `拆回世界书批次失败：${err?.message || err}`);
-  }
-}
-
-async function executePresetToWorldbookConvert({ downloadOnly = false } = {}) {
-  const checkedModules = getCheckedPresetModulesInOrder();
-  if (checkedModules.length === 0) {
-    notifyToast('warning', '请先在左侧勾选要转为世界书的预设模块！');
-    return;
-  }
-
-  const convertedEntries = convertPresetModulesToWorldbookEntries(checkedModules, {
-    triggerMode: state.convToWbTriggerMode,
-    defaultKeyword: state.convToWbDefaultKey,
-    positionMode: state.convToWbPositionMode,
-    customDepth: state.convToWbDepth,
-  });
-
-  const isNewWb = state.convToWbSaveMode === 'new_wb' || !state.convToWbTargetName;
-  const baseWorld = isNewWb
-    ? { entries: {} }
-    : await readHostWorldbook(state.convToWbTargetName);
-
-  const sourceTitle = `${getActivePresetSourceTitle() || '预设'}(预设转入)`;
-  const batchId = `wbatch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-
-  const { nextWorld, createdUids, createdNames } = stitchEntriesIntoWorldbookData(
-    baseWorld,
-    convertedEntries,
-    {
-      conflictStrategy: 'coexist',
-      sourceName: sourceTitle,
-      addSourcePrefix: false,
-      batchId,
-    }
-  );
-
-  const desiredName = isNewWb
-    ? sanitizeFileStem(state.convToWbNewName, '预设提取世界书')
-    : state.convToWbTargetName;
-
-  if (downloadOnly) {
-    downloadJsonFile(`${desiredName}.json`, nextWorld);
-    notifyToast('success', `已导出转换后的世界书「${desiredName}.json」！`);
-    return;
-  }
-
-  try {
-    const savedBook = await saveHostWorldbook(desiredName, nextWorld);
-    recordWorldbookStitchBatch({
-      baseBookName: isNewWb ? '__NEW_BLANK__' : state.convToWbTargetName,
-      savedBookName: savedBook,
-      sourceName: sourceTitle,
-      sourceKind: 'preset_convert',
-      batchId,
-      createdUids,
-      createdNames,
-      finalWorldData: nextWorld,
-    });
-
-    state.selectedPresetItemIds.clear();
-    state.wbTargetName = savedBook;
-    notifyToast(
-      'success',
-      `已将 ${createdUids.length} 个预设模块转存为世界书「${savedBook}」，可在酒馆世界书或人设管理中直接选用！`
-    );
-    renderWorkbenchModal();
-  } catch (err) {
-    notifyToast('error', `转换保存世界书失败：${err?.message || err}`);
+    notifyToast('error', `拆回失败：${err?.message || err}`);
   }
 }
 
 /* ============================================================================
- * 事件委托绑定（工作台 + 设置页 + 宿主顶栏/魔棒入口）
+ * 事件委托绑定（含点击行选锚点、单条秒插、HTML5 拖拽排序、行内微调）
  * ========================================================================== */
 
 function bindModalDelegatedEvents(modal) {
@@ -3232,10 +3385,15 @@ function bindModalDelegatedEvents(modal) {
     }
     if (action === 'switch-mode') {
       const nextMode = actionEl.getAttribute('data-mode');
-      if (nextMode && state.mode !== nextMode) {
-        state.mode = nextMode;
+      const nextDir = actionEl.getAttribute('data-dir');
+      const changed =
+        (nextMode && state.mode !== nextMode) ||
+        (nextDir && state.convertDir !== nextDir);
+      if (changed) {
+        if (nextMode) state.mode = nextMode;
+        if (nextDir) state.convertDir = nextDir;
         state.mobilePane = 'left';
-        await ensureActiveWorldbooksHydrated();
+        await ensureActiveResourcesHydrated();
         renderWorkbenchModal();
       }
       return;
@@ -3245,7 +3403,7 @@ function bindModalDelegatedEvents(modal) {
       if (dir && state.convertDir !== dir) {
         state.convertDir = dir;
         state.mobilePane = 'left';
-        await ensureActiveWorldbooksHydrated();
+        await ensureActiveResourcesHydrated();
         renderWorkbenchModal();
       }
       return;
@@ -3260,9 +3418,11 @@ function bindModalDelegatedEvents(modal) {
       state.loadedHostWorldbooks.clear();
       refreshHostPresetNames();
       refreshHostWorldbookNames();
-      await ensureActiveWorldbooksHydrated();
+      await ensureActiveResourcesHydrated();
+      resetPresetDraftFromHost(true);
+      resetWbDraftFromHost(true);
       renderWorkbenchModal();
-      notifyToast('success', '已刷新酒馆预设与世界书列表！');
+      notifyToast('success', '列表已刷新');
       return;
     }
     if (action === 'open-external-json') {
@@ -3278,15 +3438,14 @@ function bindModalDelegatedEvents(modal) {
     if (action === 'set-preset-source-type') {
       state.presetSourceType = actionEl.getAttribute('data-src-type') || 'host';
       state.selectedPresetItemIds.clear();
-      state.presetNewNameDirty = false;
+      await ensureActiveResourcesHydrated();
       renderWorkbenchModal();
       return;
     }
     if (action === 'set-wb-source-type') {
       state.wbSourceType = actionEl.getAttribute('data-src-type') || 'host';
       state.selectedWbItemUids.clear();
-      state.wbNewNameDirty = false;
-      await ensureActiveWorldbooksHydrated();
+      await ensureActiveResourcesHydrated();
       renderWorkbenchModal();
       return;
     }
@@ -3300,15 +3459,14 @@ function bindModalDelegatedEvents(modal) {
       renderWorkbenchModal();
       return;
     }
+
+    // 左侧预览与单条秒插
     if (action === 'toggle-preset-preview') {
       ev.stopPropagation();
       const id = actionEl.getAttribute('data-item-id');
       if (!id) return;
-      if (state.expandedPresetPreviewIds.has(id)) {
-        state.expandedPresetPreviewIds.delete(id);
-      } else {
-        state.expandedPresetPreviewIds.add(id);
-      }
+      if (state.expandedPresetPreviewIds.has(id)) state.expandedPresetPreviewIds.delete(id);
+      else state.expandedPresetPreviewIds.add(id);
       renderWorkbenchModal();
       return;
     }
@@ -3316,16 +3474,65 @@ function bindModalDelegatedEvents(modal) {
       ev.stopPropagation();
       const uid = Number(actionEl.getAttribute('data-uid'));
       if (!Number.isInteger(uid)) return;
-      if (state.expandedWbPreviewUids.has(uid)) {
-        state.expandedWbPreviewUids.delete(uid);
+      if (state.expandedWbPreviewUids.has(uid)) state.expandedWbPreviewUids.delete(uid);
+      else state.expandedWbPreviewUids.add(uid);
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'quick-insert-preset-item') {
+      ev.stopPropagation();
+      const id = actionEl.getAttribute('data-item-id');
+      const all = extractPresetInspectItems(getActivePresetSourceData());
+      const found = all.find((x) => x.identifier === id && !x.isPureMarker);
+      if (!found) return;
+      if (isUsingPresetTarget()) {
+        insertModulesIntoPresetDraft([found], {
+          sourceName: getActivePresetSourceTitle() || '外部预设',
+          sourceKind: 'preset',
+        });
       } else {
-        state.expandedWbPreviewUids.add(uid);
+        const conv = convertPresetModulesToWorldbookEntries([found], {
+          triggerMode: state.convToWbTriggerMode,
+          defaultKeyword: state.convToWbDefaultKey,
+          positionMode: state.convToWbPositionMode,
+          customDepth: state.convToWbDepth,
+        });
+        insertEntriesIntoWbDraft(conv, {
+          sourceName: `${getActivePresetSourceTitle() || '预设'} (预设转入)`,
+          sourceKind: 'preset_convert',
+        });
       }
       renderWorkbenchModal();
       return;
     }
+    if (action === 'quick-insert-wb-item') {
+      ev.stopPropagation();
+      const uid = Number(actionEl.getAttribute('data-uid'));
+      const all = extractWorldbookInspectItems(getActiveWorldbookSourceDataSync());
+      const found = all.find((x) => x.uid === uid);
+      if (!found) return;
+      if (!isUsingPresetTarget()) {
+        insertEntriesIntoWbDraft([found], {
+          sourceName: getActiveWorldbookSourceTitle() || '外部世界书',
+          sourceKind: 'worldbook',
+        });
+      } else {
+        const conv = convertWorldbookEntriesToPresetModules([found], {
+          positionMode: state.convToPresetPositionMode,
+          customDepth: state.convToPresetDepth,
+        });
+        insertModulesIntoPresetDraft(conv, {
+          sourceName: getActiveWorldbookSourceTitle() || '世界书互转',
+          sourceKind: 'worldbook_convert',
+        });
+      }
+      renderWorkbenchModal();
+      return;
+    }
+
+    // 左侧多选勾选（含 Shift 连选）
     if (action === 'toggle-preset-item') {
-      if (ev.target.closest('[data-action="toggle-preset-preview"]')) return;
+      if (ev.target.closest('.st-ps-row-btns')) return;
       const id = actionEl.getAttribute('data-item-id');
       if (!id) return;
       const visible = getFilteredPresetSourceItems().filter((x) => !x.isPureMarker);
@@ -3351,7 +3558,7 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (action === 'toggle-wb-item') {
-      if (ev.target.closest('[data-action="toggle-wb-preview"]')) return;
+      if (ev.target.closest('.st-ps-row-btns')) return;
       const uid = Number(actionEl.getAttribute('data-uid'));
       if (!Number.isInteger(uid)) return;
       const visible = getFilteredWorldbookSourceItems();
@@ -3400,6 +3607,190 @@ function bindModalDelegatedEvents(modal) {
       renderWorkbenchModal();
       return;
     }
+
+    // 右侧锚点选择（点击任意目标行 / 插前 / 插后）
+    if (action === 'select-preset-anchor-row') {
+      if (ev.target.closest('.st-ps-row-btns') || ev.target.closest('.st-ps-cb')) return;
+      const id = actionEl.getAttribute('data-item-id');
+      if (id) {
+        if (state.presetAnchorTargetId === id) {
+          state.presetAnchorPos = state.presetAnchorPos === 'before' ? 'after' : 'before';
+        } else {
+          state.presetAnchorTargetId = id;
+        }
+        renderWorkbenchModal();
+      }
+      return;
+    }
+    if (action === 'set-preset-anchor-exact') {
+      ev.stopPropagation();
+      const id = actionEl.getAttribute('data-item-id');
+      const pos = actionEl.getAttribute('data-pos') || 'before';
+      if (id) {
+        state.presetAnchorTargetId = id;
+        state.presetAnchorPos = pos;
+        renderWorkbenchModal();
+      }
+      return;
+    }
+    if (action === 'set-preset-anchor-pos') {
+      state.presetAnchorPos = actionEl.getAttribute('data-pos') || 'before';
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'select-wb-anchor-row') {
+      if (
+        ev.target.closest('.st-ps-row-btns') ||
+        ev.target.closest('.st-ps-cb') ||
+        ev.target.closest('.st-ps-lamp')
+      ) {
+        return;
+      }
+      const uid = Number(actionEl.getAttribute('data-uid'));
+      if (Number.isInteger(uid)) {
+        if (Number(state.wbAnchorTargetUid) === uid) {
+          state.wbAnchorPos = state.wbAnchorPos === 'before' ? 'after' : 'before';
+        } else {
+          state.wbAnchorTargetUid = uid;
+        }
+        renderWorkbenchModal();
+      }
+      return;
+    }
+    if (action === 'set-wb-anchor-exact') {
+      ev.stopPropagation();
+      const uid = Number(actionEl.getAttribute('data-uid'));
+      const pos = actionEl.getAttribute('data-pos') || 'after';
+      if (Number.isInteger(uid)) {
+        state.wbAnchorTargetUid = uid;
+        state.wbAnchorPos = pos;
+        renderWorkbenchModal();
+      }
+      return;
+    }
+    if (action === 'set-wb-anchor-pos') {
+      state.wbAnchorPos = actionEl.getAttribute('data-pos') || 'after';
+      renderWorkbenchModal();
+      return;
+    }
+
+    // 分步插入到右侧草稿
+    if (action === 'stage-preset-into-preset') {
+      const n = stageCheckedItemsIntoTargetPreset({ fromWorldbook: false });
+      if (n > 0) renderWorkbenchModal();
+      return;
+    }
+    if (action === 'stage-wb-into-preset') {
+      const n = stageCheckedItemsIntoTargetPreset({ fromWorldbook: true });
+      if (n > 0) renderWorkbenchModal();
+      return;
+    }
+    if (action === 'stage-wb-into-wb') {
+      stageCheckedItemsIntoTargetWb({ fromPreset: false });
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'stage-preset-into-wb') {
+      stageCheckedItemsIntoTargetWb({ fromPreset: true });
+      renderWorkbenchModal();
+      return;
+    }
+
+    // 右侧草稿行操作（上下移动、启用、展开编辑、删除、重置）
+    if (action === 'move-draft-preset-item') {
+      ev.stopPropagation();
+      stepMovePresetDraftEntry(
+        actionEl.getAttribute('data-item-id'),
+        actionEl.getAttribute('data-dir')
+      );
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'toggle-target-preset-enable') {
+      ev.stopPropagation();
+      togglePresetDraftEntryEnabled(actionEl.getAttribute('data-item-id'));
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'toggle-target-preset-expand') {
+      ev.stopPropagation();
+      const id = actionEl.getAttribute('data-item-id');
+      if (state.expandedTargetPresetIds.has(id)) state.expandedTargetPresetIds.delete(id);
+      else state.expandedTargetPresetIds.add(id);
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'delete-draft-preset-item') {
+      ev.stopPropagation();
+      deletePresetDraftEntry(actionEl.getAttribute('data-item-id'));
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'reset-preset-draft') {
+      resetPresetDraftFromHost(true);
+      renderWorkbenchModal();
+      return;
+    }
+
+    if (action === 'move-draft-wb-item') {
+      ev.stopPropagation();
+      stepMoveWbDraftEntry(actionEl.getAttribute('data-uid'), actionEl.getAttribute('data-dir'));
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'toggle-target-wb-enable') {
+      ev.stopPropagation();
+      const u = Number(actionEl.getAttribute('data-uid'));
+      const entry = state.wbDraft?.data?.entries?.[String(u)];
+      if (entry) {
+        entry.disable = !entry.disable;
+        state.wbDraft.dirty = true;
+        renderWorkbenchModal();
+      }
+      return;
+    }
+    if (action === 'toggle-target-wb-lamp') {
+      ev.stopPropagation();
+      const u = Number(actionEl.getAttribute('data-uid'));
+      const entry = state.wbDraft?.data?.entries?.[String(u)];
+      if (entry) {
+        entry.constant = !entry.constant;
+        state.wbDraft.dirty = true;
+        renderWorkbenchModal();
+      }
+      return;
+    }
+    if (action === 'toggle-target-wb-expand') {
+      ev.stopPropagation();
+      const u = Number(actionEl.getAttribute('data-uid'));
+      if (state.expandedTargetWbUids.has(u)) state.expandedTargetWbUids.delete(u);
+      else state.expandedTargetWbUids.add(u);
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'delete-draft-wb-item') {
+      ev.stopPropagation();
+      deleteWbDraftEntry(actionEl.getAttribute('data-uid'));
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'reset-wb-draft') {
+      resetWbDraftFromHost(true);
+      renderWorkbenchModal();
+      return;
+    }
+
+    // 历史批次抽屉与保存动作
+    if (action === 'toggle-preset-history-drawer') {
+      state.presetShowHistoryDrawer = !state.presetShowHistoryDrawer;
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'toggle-wb-history-drawer') {
+      state.wbShowHistoryDrawer = !state.wbShowHistoryDrawer;
+      renderWorkbenchModal();
+      return;
+    }
     if (action === 'set-preset-save-mode') {
       state.presetSaveMode = actionEl.getAttribute('data-save-mode') || 'save_as';
       renderWorkbenchModal();
@@ -3410,69 +3801,48 @@ function bindModalDelegatedEvents(modal) {
       renderWorkbenchModal();
       return;
     }
-    if (action === 'set-conv-wb-save-mode') {
-      state.convToWbSaveMode = actionEl.getAttribute('data-save-mode') || 'new_wb';
-      renderWorkbenchModal();
-      return;
-    }
     if (action === 'backup-base-preset') {
       const data = readHostOpenAiPreset(state.presetTargetName);
-      if (data) {
-        downloadJsonFile(`${state.presetTargetName}_原底板备份.json`, data);
-        notifyToast('success', `已导出「${state.presetTargetName}」备份文件！`);
-      }
+      if (data) downloadJsonFile(`${state.presetTargetName}_备份.json`, data);
       return;
     }
     if (action === 'backup-base-wb') {
       if (state.wbTargetName && state.wbTargetName !== '__NEW_BLANK__') {
         const data = await readHostWorldbook(state.wbTargetName);
-        downloadJsonFile(`${state.wbTargetName}_原世界书备份.json`, data);
-        notifyToast('success', `已导出「${state.wbTargetName}」备份文件！`);
+        downloadJsonFile(`${state.wbTargetName}_备份.json`, data);
       }
       return;
     }
-    if (action === 'download-active-preset-source') {
-      const data = getActivePresetSourceData();
-      const title = getActivePresetSourceTitle() || '预设导出';
-      if (data) downloadJsonFile(`${title}.json`, data);
-      return;
-    }
-    if (action === 'download-active-wb-source') {
-      const data = getActiveWorldbookSourceDataSync();
-      const title = getActiveWorldbookSourceTitle() || '世界书导出';
-      if (data) downloadJsonFile(`${title}.json`, data);
-      return;
-    }
     if (action === 'execute-preset-stitch') {
-      await executePresetStitch({ fromWorldbook: false, downloadOnly: false });
+      await commitPresetDraftSave({ fromWorldbook: false, downloadOnly: false });
       return;
     }
     if (action === 'download-stitched-preset') {
-      await executePresetStitch({ fromWorldbook: false, downloadOnly: true });
+      await commitPresetDraftSave({ fromWorldbook: false, downloadOnly: true });
       return;
     }
     if (action === 'execute-wb-to-preset') {
-      await executePresetStitch({ fromWorldbook: true, downloadOnly: false });
+      await commitPresetDraftSave({ fromWorldbook: true, downloadOnly: false });
       return;
     }
     if (action === 'download-wb-to-preset') {
-      await executePresetStitch({ fromWorldbook: true, downloadOnly: true });
+      await commitPresetDraftSave({ fromWorldbook: true, downloadOnly: true });
       return;
     }
     if (action === 'execute-wb-stitch') {
-      await executeWorldbookStitch({ downloadOnly: false });
+      await commitWbDraftSave({ fromPreset: false, downloadOnly: false });
       return;
     }
     if (action === 'download-stitched-wb') {
-      await executeWorldbookStitch({ downloadOnly: true });
+      await commitWbDraftSave({ fromPreset: false, downloadOnly: true });
       return;
     }
     if (action === 'execute-preset-to-wb') {
-      await executePresetToWorldbookConvert({ downloadOnly: false });
+      await commitWbDraftSave({ fromPreset: true, downloadOnly: false });
       return;
     }
     if (action === 'download-preset-to-wb') {
-      await executePresetToWorldbookConvert({ downloadOnly: true });
+      await commitWbDraftSave({ fromPreset: true, downloadOnly: true });
       return;
     }
     if (action === 'unstitch-preset-batch') {
@@ -3485,12 +3855,6 @@ function bindModalDelegatedEvents(modal) {
       if (batchId) await handleUnstitchWorldbookBatch(batchId);
       return;
     }
-    if (action === 'move-base-preset-item') {
-      const itemId = actionEl.getAttribute('data-item-id');
-      const dir = actionEl.getAttribute('data-dir');
-      if (itemId && dir) await handleMoveBasePresetItem(itemId, dir);
-      return;
-    }
     if (action === 'perform-self-update') {
       await performExtensionSelfUpdate();
       return;
@@ -3499,6 +3863,73 @@ function bindModalDelegatedEvents(modal) {
       state.updateDismissedThisSession = true;
       renderWorkbenchModal();
     }
+  });
+
+  // 右侧列表原生拖拽调序
+  modal.addEventListener('dragstart', (ev) => {
+    const row = ev.target.closest('[data-drag-kind]');
+    if (!row) return;
+    const kind = row.getAttribute('data-drag-kind');
+    const id =
+      kind === 'preset'
+        ? row.getAttribute('data-target-preset-id')
+        : Number(row.getAttribute('data-target-wb-uid'));
+    state.dragContext = { kind, id };
+    row.classList.add('is-dragging');
+    try {
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', String(id));
+    } catch (_e) {}
+  });
+
+  modal.addEventListener('dragover', (ev) => {
+    if (!state.dragContext) return;
+    const row = ev.target.closest(`[data-drag-kind="${state.dragContext.kind}"]`);
+    if (!row) return;
+    ev.preventDefault();
+    const rect = row.getBoundingClientRect();
+    const isAfter = ev.clientY > rect.top + rect.height / 2;
+    row.classList.toggle('is-drop-before', !isAfter);
+    row.classList.toggle('is-drop-after', isAfter);
+  });
+
+  modal.addEventListener('dragleave', (ev) => {
+    const row = ev.target.closest('[data-drag-kind]');
+    if (row) {
+      row.classList.remove('is-drop-before', 'is-drop-after');
+    }
+  });
+
+  modal.addEventListener('drop', (ev) => {
+    if (!state.dragContext) return;
+    const row = ev.target.closest(`[data-drag-kind="${state.dragContext.kind}"]`);
+    modal
+      .querySelectorAll('.is-drop-before, .is-drop-after, .is-dragging')
+      .forEach((el) => el.classList.remove('is-drop-before', 'is-drop-after', 'is-dragging'));
+    if (!row) {
+      state.dragContext = null;
+      return;
+    }
+    ev.preventDefault();
+    const rect = row.getBoundingClientRect();
+    const pos = ev.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
+
+    if (state.dragContext.kind === 'preset') {
+      const targetId = row.getAttribute('data-target-preset-id');
+      reorderPresetDraftEntry(state.dragContext.id, targetId, pos);
+    } else {
+      const targetUid = Number(row.getAttribute('data-target-wb-uid'));
+      reorderWbDraftEntry(state.dragContext.id, targetUid, pos);
+    }
+    state.dragContext = null;
+    renderWorkbenchModal();
+  });
+
+  modal.addEventListener('dragend', () => {
+    state.dragContext = null;
+    modal
+      .querySelectorAll('.is-drop-before, .is-drop-after, .is-dragging')
+      .forEach((el) => el.classList.remove('is-drop-before', 'is-drop-after', 'is-dragging'));
   });
 
   modal.addEventListener('change', async (ev) => {
@@ -3512,44 +3943,79 @@ function bindModalDelegatedEvents(modal) {
     const changeKey = target.getAttribute('data-change');
     if (!changeKey) return;
 
-    if (changeKey === 'preset-source-select') {
+    if (changeKey === 'unified-preset-source-select') {
+      const val = String(target.value || '');
+      if (val.startsWith('ext::')) {
+        state.presetSourceType = 'external';
+        state.presetSourceKey = val.slice(5);
+      } else if (val.startsWith('host::')) {
+        state.presetSourceType = 'host';
+        state.presetSourceKey = val.slice(6);
+      } else {
+        state.presetSourceKey = val;
+      }
+      state.selectedPresetItemIds.clear();
+      await ensureActiveResourcesHydrated();
+      renderWorkbenchModal();
+    } else if (changeKey === 'unified-wb-source-select') {
+      const val = String(target.value || '');
+      if (val.startsWith('ext::')) {
+        state.wbSourceType = 'external';
+        state.wbSourceKey = val.slice(5);
+      } else if (val.startsWith('host::')) {
+        state.wbSourceType = 'host';
+        state.wbSourceKey = val.slice(6);
+      } else {
+        state.wbSourceKey = val;
+      }
+      state.selectedWbItemUids.clear();
+      await ensureActiveResourcesHydrated();
+      renderWorkbenchModal();
+    } else if (changeKey === 'preset-filter-select') {
+      state.presetSourceFilter = target.value || 'custom';
+      renderWorkbenchModal();
+    } else if (changeKey === 'wb-filter-select') {
+      state.wbSourceFilter = target.value || 'all';
+      renderWorkbenchModal();
+    } else if (changeKey === 'preset-save-mode-select') {
+      state.presetSaveMode = target.value || 'save_as';
+      renderWorkbenchModal();
+    } else if (changeKey === 'wb-save-mode-select') {
+      state.wbSaveMode = target.value || 'save_as';
+      renderWorkbenchModal();
+    } else if (changeKey === 'preset-source-select') {
       state.presetSourceKey = target.value;
       state.selectedPresetItemIds.clear();
-      state.convToWbNewNameDirty = false;
-      await ensureActiveWorldbooksHydrated();
+      await ensureActiveResourcesHydrated();
       renderWorkbenchModal();
     } else if (changeKey === 'wb-source-select') {
       state.wbSourceKey = target.value;
       state.selectedWbItemUids.clear();
-      state.wbNewNameDirty = false;
-      await ensureActiveWorldbooksHydrated();
+      await ensureActiveResourcesHydrated();
       renderWorkbenchModal();
     } else if (changeKey === 'preset-target-select') {
       state.presetTargetName = target.value;
       state.presetNewNameDirty = false;
-      await ensureActiveWorldbooksHydrated();
+      await ensureActiveResourcesHydrated();
+      resetPresetDraftFromHost(true);
       renderWorkbenchModal();
-    } else if (changeKey === 'preset-anchor-select') {
-      state.presetAnchorId = target.value;
-      renderWorkbenchModal();
-    } else if (changeKey === 'conv-preset-anchor-select') {
-      state.convToPresetAnchorId = target.value;
-      renderWorkbenchModal();
-    } else if (changeKey === 'preset-default-enable') {
-      state.presetDefaultEnable = Boolean(target.checked);
-      renderWorkbenchModal();
-    } else if (changeKey === 'preset-add-prefix') {
-      state.presetAddSourcePrefix = Boolean(target.checked);
+    } else if (changeKey === 'preset-anchor-target-select') {
+      state.presetAnchorTargetId = target.value;
       renderWorkbenchModal();
     } else if (changeKey === 'preset-switch-active') {
       state.presetSwitchActiveAfterSave = Boolean(target.checked);
+    } else if (changeKey === 'preset-add-prefix') {
+      state.presetAddSourcePrefix = Boolean(target.checked);
     } else if (changeKey === 'wb-target-select') {
       state.wbTargetName = target.value;
       state.wbNewNameDirty = false;
-      if (state.wbTargetName === '__NEW_BLANK__') {
-        state.wbSaveMode = 'save_as';
-      }
-      await ensureActiveWorldbooksHydrated();
+      if (state.wbTargetName === '__NEW_BLANK__') state.wbSaveMode = 'save_as';
+      await ensureActiveResourcesHydrated();
+      resetWbDraftFromHost(true);
+      renderWorkbenchModal();
+    } else if (changeKey === 'wb-anchor-target-select') {
+      const v = target.value;
+      state.wbAnchorTargetUid = v === '__TOP__' || v === '__BOTTOM__' ? v : Number(v);
       renderWorkbenchModal();
     } else if (changeKey === 'wb-conflict-strategy') {
       state.wbConflictStrategy = target.value;
@@ -3561,13 +4027,33 @@ function bindModalDelegatedEvents(modal) {
     } else if (changeKey === 'conv-to-wb-pos') {
       state.convToWbPositionMode = target.value;
       renderWorkbenchModal();
-    } else if (changeKey === 'conv-to-wb-target-select') {
-      state.convToWbTargetName = target.value;
-      await ensureActiveWorldbooksHydrated();
-      renderWorkbenchModal();
     } else if (changeKey === 'conv-to-preset-pos-mode') {
       state.convToPresetPositionMode = target.value;
       renderWorkbenchModal();
+    } else if (changeKey === 'edit-draft-preset-role') {
+      const id = target.getAttribute('data-item-id');
+      const p = state.presetDraft?.data?.prompts?.find((x) => x.identifier === id);
+      if (p) {
+        p.role = target.value;
+        state.presetDraft.dirty = true;
+        renderWorkbenchModal();
+      }
+    } else if (changeKey === 'edit-draft-preset-injpos') {
+      const id = target.getAttribute('data-item-id');
+      const p = state.presetDraft?.data?.prompts?.find((x) => x.identifier === id);
+      if (p) {
+        p.injection_position = Number(target.value);
+        state.presetDraft.dirty = true;
+        renderWorkbenchModal();
+      }
+    } else if (changeKey === 'edit-draft-wb-pos') {
+      const u = Number(target.getAttribute('data-uid'));
+      const e = state.wbDraft?.data?.entries?.[String(u)];
+      if (e) {
+        e.position = Number(target.value);
+        state.wbDraft.dirty = true;
+        renderWorkbenchModal();
+      }
     }
   });
 
@@ -3604,33 +4090,77 @@ function bindModalDelegatedEvents(modal) {
     } else if (inputKey === 'wb-new-name') {
       state.wbNewName = target.value;
       state.wbNewNameDirty = true;
-    } else if (inputKey === 'conv-to-wb-new-name') {
-      state.convToWbNewName = target.value;
-      state.convToWbNewNameDirty = true;
     } else if (inputKey === 'conv-to-wb-key') {
       state.convToWbDefaultKey = target.value;
     } else if (inputKey === 'conv-to-wb-depth') {
       state.convToWbDepth = Math.max(0, Number(target.value) || 0);
     } else if (inputKey === 'conv-to-preset-depth') {
       state.convToPresetDepth = Math.max(0, Number(target.value) || 0);
+    } else if (inputKey === 'edit-draft-preset-name') {
+      const id = target.getAttribute('data-item-id');
+      const p = state.presetDraft?.data?.prompts?.find((x) => x.identifier === id);
+      if (p) {
+        p.name = target.value;
+        state.presetDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-preset-depth') {
+      const id = target.getAttribute('data-item-id');
+      const p = state.presetDraft?.data?.prompts?.find((x) => x.identifier === id);
+      if (p) {
+        p.injection_depth = Math.max(0, Number(target.value) || 0);
+        state.presetDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-preset-content') {
+      const id = target.getAttribute('data-item-id');
+      const p = state.presetDraft?.data?.prompts?.find((x) => x.identifier === id);
+      if (p) {
+        p.content = target.value;
+        state.presetDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-wb-comment') {
+      const u = Number(target.getAttribute('data-uid'));
+      const e = state.wbDraft?.data?.entries?.[String(u)];
+      if (e) {
+        e.comment = target.value;
+        state.wbDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-wb-keys') {
+      const u = Number(target.getAttribute('data-uid'));
+      const e = state.wbDraft?.data?.entries?.[String(u)];
+      if (e) {
+        e.key = normalizeStringArray(target.value);
+        state.wbDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-wb-depth') {
+      const u = Number(target.getAttribute('data-uid'));
+      const e = state.wbDraft?.data?.entries?.[String(u)];
+      if (e) {
+        e.depth = Math.max(0, Number(target.value) || 0);
+        state.wbDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-wb-content') {
+      const u = Number(target.getAttribute('data-uid'));
+      const e = state.wbDraft?.data?.entries?.[String(u)];
+      if (e) {
+        e.content = target.value;
+        state.wbDraft.dirty = true;
+      }
     }
   });
 }
 
 /* ============================================================================
- * 入口挂载（顶栏图标、魔棒菜单、设置页、斜杠命令、TRT 返回手势）
+ * 入口挂载与清理钩子
  * ========================================================================== */
 
 function syncHostEntryButtons() {
   const settings = getSettings();
 
-  // 1. 顶栏图标按钮
   let topBtn = document.getElementById('st_ps_topbar_holder');
   if (settings.showTopbarButton) {
     if (!topBtn) {
       const topBar =
-        document.getElementById('top-settings-holder') ||
-        document.getElementById('top-bar');
+        document.getElementById('top-settings-holder') || document.getElementById('top-bar');
       if (topBar) {
         topBtn = document.createElement('div');
         topBtn.id = 'st_ps_topbar_holder';
@@ -3652,7 +4182,6 @@ function syncHostEntryButtons() {
     topBtn.remove();
   }
 
-  // 2. 魔棒扩展菜单入口
   let wandItem = document.getElementById('st_ps_wand_menu_item');
   if (settings.showWandButton) {
     if (!wandItem) {
@@ -3687,9 +4216,9 @@ function renderSettingsUpdateBanner() {
   }
   banner.hidden = false;
   banner.innerHTML = `
-    <span>✨ 检测到新版本可用！</span>
-    <button id="st_ps_settings_do_update_btn" type="button" class="menu_button interactable st-ps-primary-btn st-ps-mini-btn" ${state.isUpdatingExtension ? 'disabled' : ''}>
-      ${state.isUpdatingExtension ? '更新中…' : '一键更新并刷新'}
+    <span>检测到新版本可用</span>
+    <button id="st_ps_settings_do_update_btn" type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-accent" ${state.isUpdatingExtension ? 'disabled' : ''}>
+      ${state.isUpdatingExtension ? '更新中…' : '立即更新'}
     </button>
   `;
   banner.querySelector('#st_ps_settings_do_update_btn')?.addEventListener('click', () => {
@@ -3699,7 +4228,9 @@ function renderSettingsUpdateBanner() {
 
 async function mountSettingsPanel() {
   if (document.getElementById('st_ps_settings_panel')) return;
-  const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+  const container =
+    document.getElementById('extensions_settings2') ||
+    document.getElementById('extensions_settings');
   if (!container) return;
 
   try {
@@ -3719,7 +4250,7 @@ async function mountSettingsPanel() {
     const autoUpdCb = root.querySelector('#st_ps_cfg_auto_update');
     const verLabel = root.querySelector('#st_ps_version_label');
 
-    if (verLabel) verLabel.textContent = `当前版本 v${CURRENT_EXT_VERSION}`;
+    if (verLabel) verLabel.textContent = `v${CURRENT_EXT_VERSION}`;
     if (topbarCb) {
       topbarCb.checked = Boolean(settings.showTopbarButton);
       topbarCb.addEventListener('change', () => {
@@ -3774,7 +4305,7 @@ function registerSlashCommand() {
           else await openWorkbenchModal('preset');
           return '';
         },
-        helpString: '打开预设与世界书缝合管理工作台（可选参数：preset / worldbook / convert）',
+        helpString: '打开预设与世界书缝合管理（参数：preset / worldbook / convert）',
       })
     );
   } catch (_e) {}
@@ -3882,7 +4413,6 @@ export function onClean() {
   onDisable();
 }
 
-// 兼容未执行 hooks.activate 的旧版 SillyTavern / Luker 加载器自动自举
 setTimeout(() => {
   if (!state.initialized) {
     initExtensionRuntime().catch((err) => {
