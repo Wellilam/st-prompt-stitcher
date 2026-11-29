@@ -692,6 +692,12 @@
   border-color: rgba(255, 255, 255, 0.22) !important;
 }
 
+.st-ps-window .text_pole:focus {
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
 .st-ps-window select.text_pole {
   white-space: nowrap !important;
   overflow: hidden !important;
