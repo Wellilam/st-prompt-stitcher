@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.2.3';
+const CURRENT_EXT_VERSION = '1.2.4';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -166,6 +166,14 @@ const state = {
   pickerOpenFor: '', // '' | 'source' | 'target'
   pickerTab: 'preset', // 'preset' | 'worldbook' | 'external' | 'all'
   pickerSearch: '',
+
+  // 「放进 B」的目标插入位置选择弹层与新插入定位高亮状态
+  insertPickerOpen: false,
+  insertPickerSearch: '',
+  insertPickerPending: null, // { mode: 'checked' | 'single', itemId?: string, uid?: number }
+  justInsertedPresetIds: new Set(),
+  justInsertedWbUids: new Set(),
+  pendingScrollToInserted: false,
 
   // 更新检测状态
   updateAvailable: false,
@@ -463,6 +471,9 @@ function refreshHostPresetNames() {
 function readHostOpenAiPreset(name) {
   const target = String(name || '').trim();
   if (!target) return null;
+  if (state.loadedHostPresets.has(target)) {
+    return deepClone(state.loadedHostPresets.get(target));
+  }
   const pm = getOpenAiPresetManager();
 
   const tryParsePresetObj = (raw) => {
@@ -3019,6 +3030,263 @@ async function applyPickedResourceValue(side, val) {
   }
 }
 
+function getStagedPresetSourceGroups() {
+  const draft = state.presetDraft;
+  if (!draft || !draft.stagedMeta || draft.stagedMeta.size === 0) return [];
+  const promptMap = new Map(
+    (draft.data?.prompts || []).map((p) => [String(p?.identifier || ''), p])
+  );
+  const groups = new Map();
+  for (const [id, meta] of draft.stagedMeta.entries()) {
+    if (!promptMap.has(id)) continue;
+    const p = promptMap.get(id);
+    const srcName = String(meta?.sourceName || '外部预设');
+    if (!groups.has(srcName)) {
+      groups.set(srcName, {
+        sourceName: srcName,
+        sourceKind: meta?.sourceKind || 'preset',
+        itemIds: [],
+        items: [],
+      });
+    }
+    const g = groups.get(srcName);
+    g.itemIds.push(id);
+    g.items.push({
+      id,
+      name: String(p?.name || meta?.name || id),
+    });
+  }
+  return [...groups.values()];
+}
+
+function getStagedWbSourceGroups() {
+  const draft = state.wbDraft;
+  if (!draft || !draft.stagedMeta || draft.stagedMeta.size === 0) return [];
+  const entriesObj = draft.data?.entries || {};
+  const groups = new Map();
+  for (const [uid, meta] of draft.stagedMeta.entries()) {
+    const e = entriesObj[String(uid)];
+    if (!e) continue;
+    const srcName = String(meta?.sourceName || '外部世界书');
+    if (!groups.has(srcName)) {
+      groups.set(srcName, {
+        sourceName: srcName,
+        sourceKind: meta?.sourceKind || 'worldbook',
+        uids: [],
+        items: [],
+      });
+    }
+    const g = groups.get(srcName);
+    g.uids.push(Number(uid));
+    g.items.push({
+      uid: Number(uid),
+      name: String(e?.comment || meta?.name || `#${uid}`),
+    });
+  }
+  return [...groups.values()];
+}
+
+function getPendingItemsForInsertPicker() {
+  const pending = state.insertPickerPending;
+  const usingPresetSrc = isUsingPresetSource();
+  if (usingPresetSrc) {
+    const all = extractPresetInspectItems(getActivePresetSourceData()).filter(
+      (x) => !x.isPureMarker
+    );
+    if (pending?.mode === 'single' && pending.itemId) {
+      const hit = all.find((x) => x.identifier === pending.itemId);
+      return hit ? [hit] : [];
+    }
+    return getCheckedPresetModulesInOrder();
+  }
+  const allWb = extractWorldbookInspectItems(getActiveWorldbookSourceDataSync());
+  if (pending?.mode === 'single' && Number.isInteger(pending.uid)) {
+    const hit = allWb.find((x) => x.uid === pending.uid);
+    return hit ? [hit] : [];
+  }
+  return getCheckedWorldbookEntriesInOrder();
+}
+
+function describeCurrentTargetAnchorLabel() {
+  if (isUsingPresetTarget()) {
+    resetPresetDraftFromHost(false);
+    const ordered = state.presetDraft
+      ? extractPresetInspectItems(state.presetDraft.data).filter((x) => x.inOrder)
+      : [];
+    if (state.presetAnchorTargetId === '__TOP__') return '列表最顶部';
+    if (state.presetAnchorTargetId === '__BOTTOM__') return '列表最末尾';
+    const hit = ordered.find((x) => x.identifier === state.presetAnchorTargetId);
+    const title = hit ? hit.slotLabel || hit.name : state.presetAnchorTargetId;
+    return `在「${title}」${state.presetAnchorPos === 'before' ? '之前' : '之后'}`;
+  }
+  resetWbDraftFromHost(false);
+  const ordered = state.wbDraft
+    ? extractWorldbookInspectItems(state.wbDraft.data, state.wbDraft.uidOrder)
+    : [];
+  if (state.wbAnchorTargetUid === '__TOP__') return '列表最顶部';
+  if (state.wbAnchorTargetUid === '__BOTTOM__') return '列表最末尾';
+  const hit = ordered.find((x) => x.uid === Number(state.wbAnchorTargetUid));
+  const title = hit ? hit.title : `#${state.wbAnchorTargetUid}`;
+  return `在「${title}」${state.wbAnchorPos === 'before' ? '之前' : '之后'}`;
+}
+
+function renderInsertPositionPickerPopoverHtml() {
+  if (!state.insertPickerOpen) return '';
+  const pendingItems = getPendingItemsForInsertPicker();
+  if (pendingItems.length === 0) return '';
+
+  const toPreset = isUsingPresetTarget();
+  const tgtSummary = getCurrentTargetSummary();
+  const q = state.insertPickerSearch.trim().toLowerCase();
+  const firstTitle = String(
+    pendingItems[0]?.name || pendingItems[0]?.title || '已选条目'
+  ).trim();
+  const summaryLabel =
+    pendingItems.length === 1
+      ? `即将放入 1 项：「${firstTitle}」`
+      : `即将放入 ${pendingItems.length} 项：「${firstTitle}」等`;
+
+  let targetRows = [];
+  let hasChatHistory = false;
+  let curAnchorTarget = '__BOTTOM__';
+  let curAnchorPos = 'after';
+
+  if (toPreset) {
+    resetPresetDraftFromHost(false);
+    const draft = state.presetDraft;
+    const ordered = draft
+      ? extractPresetInspectItems(draft.data).filter((x) => x.inOrder)
+      : [];
+    hasChatHistory = ordered.some((x) => x.identifier === 'chatHistory');
+    curAnchorTarget = state.presetAnchorTargetId || 'chatHistory';
+    curAnchorPos = state.presetAnchorPos || 'before';
+    targetRows = ordered.map((item, idx) => ({
+      idx: idx + 1,
+      id: item.identifier,
+      title: item.slotLabel || item.name,
+      badge: item.isPureMarker ? '系统槽' : item.isBuiltin ? '内置' : item.role,
+      isStaged: Boolean(draft?.stagedMeta?.has(item.identifier)),
+    }));
+  } else {
+    resetWbDraftFromHost(false);
+    const draft = state.wbDraft;
+    const ordered = draft
+      ? extractWorldbookInspectItems(draft.data, draft.uidOrder)
+      : [];
+    curAnchorTarget = String(state.wbAnchorTargetUid ?? '__BOTTOM__');
+    curAnchorPos = state.wbAnchorPos || 'after';
+    targetRows = ordered.map((item, idx) => ({
+      idx: idx + 1,
+      id: String(item.uid),
+      title: item.title,
+      badge:
+        item.position === 4
+          ? `@D${item.depth}`
+          : WB_POSITION_LABELS[item.position] || '角色前',
+      isStaged: Boolean(draft?.stagedMeta?.has(item.uid)),
+    }));
+  }
+
+  const filteredRows = targetRows.filter(
+    (r) => !q || r.title.toLowerCase().includes(q) || String(r.idx) === q
+  );
+  const currentAnchorDesc = describeCurrentTargetAnchorLabel();
+
+  const rowsHtml =
+    filteredRows.length === 0
+      ? `<div class="st-ps-picker-empty">未在 B 中找到包含「${escapeHtml(state.insertPickerSearch)}」的条目</div>`
+      : filteredRows
+          .map(
+            (r) => `
+          <div class="st-ps-pos-pick-row ${r.isStaged ? 'is-staged' : ''}">
+            <span class="st-ps-idx">${r.idx}</span>
+            <span class="st-ps-picker-item-title" title="${escapeAttr(r.title)}">${escapeHtml(r.title)}</span>
+            <span class="st-ps-meta-tag">${escapeHtml(r.badge)}</span>
+            ${r.isStaged ? '<span class="st-ps-staged-tag">新插入</span>' : ''}
+            <div class="st-ps-pos-pick-acts">
+              <button type="button"
+                      class="st-ps-pos-chip"
+                      data-action="confirm-insert-pos"
+                      data-target="${escapeAttr(r.id)}"
+                      data-pos="before">
+                插在它前面
+              </button>
+              <button type="button"
+                      class="st-ps-pos-chip is-active"
+                      data-action="confirm-insert-pos"
+                      data-target="${escapeAttr(r.id)}"
+                      data-pos="after">
+                插在它后面
+              </button>
+            </div>
+          </div>`
+          )
+          .join('');
+
+  return `
+    <div class="st-ps-picker-backdrop" data-action="close-insert-pos-picker">
+      <div class="st-ps-picker-popover st-ps-pos-picker-popover" data-stop-picker-close="1">
+        <div class="st-ps-picker-head">
+          <div style="min-width:0;flex:1;">
+            <div class="st-ps-picker-title">选择放进 B（${escapeHtml(tgtSummary.name)}）的哪个位置</div>
+            <div class="st-ps-muted st-ps-ellipsis" style="font-size:11.5px;margin-top:2px;">${escapeHtml(summaryLabel)}</div>
+          </div>
+          <button type="button" class="st-ps-icon-act" data-action="close-insert-pos-picker" title="关闭">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <div class="st-ps-picker-toolbar">
+          <div class="st-ps-pos-quick-bar">
+            <button type="button"
+                    class="st-ps-picker-tab is-active"
+                    data-action="confirm-insert-pos"
+                    data-target="${escapeAttr(curAnchorTarget)}"
+                    data-pos="${escapeAttr(curAnchorPos)}">
+              当前插槽：${escapeHtml(currentAnchorDesc)}
+            </button>
+            ${
+              toPreset && hasChatHistory && !(curAnchorTarget === 'chatHistory' && curAnchorPos === 'before')
+                ? `<button type="button"
+                          class="st-ps-picker-tab"
+                          data-action="confirm-insert-pos"
+                          data-target="chatHistory"
+                          data-pos="before">
+                    聊天记录之前（常用）
+                  </button>`
+                : ''
+            }
+            <button type="button"
+                    class="st-ps-picker-tab"
+                    data-action="confirm-insert-pos"
+                    data-target="__TOP__"
+                    data-pos="before">
+              放到 B 最顶部
+            </button>
+            <button type="button"
+                    class="st-ps-picker-tab"
+                    data-action="confirm-insert-pos"
+                    data-target="__BOTTOM__"
+                    data-pos="after">
+              放到 B 最末尾
+            </button>
+          </div>
+
+          <input type="search"
+                 class="text_pole st-ps-picker-search"
+                 placeholder="搜索 B 里的条目名称，点右侧「插在它前面 / 后面」…"
+                 value="${escapeAttr(state.insertPickerSearch)}"
+                 data-input="insert-pos-picker-search" />
+        </div>
+
+        <div class="st-ps-picker-list" data-scroll-id="insert-pos-picker-list">
+          ${rowsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderPresetSourcePaneHtml() {
   const extPresets = getExternalPresets();
   const visibleItems = getFilteredPresetSourceItems();
@@ -3096,7 +3364,7 @@ function renderPresetSourcePaneHtml() {
           <button type="button" class="st-ps-text-act" data-action="select-all-visible-preset">全选</button>
           ${
             checkedItems.length > 0
-              ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="${toPresetTarget ? 'stage-preset-into-preset' : 'stage-preset-into-wb'}">放进 B (${checkedItems.length})</button>
+              ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="open-insert-pos-picker" title="点击选择放进 B 的哪个位置">放进 B (${checkedItems.length})</button>
                  <button type="button" class="st-ps-text-act" data-action="clear-selected-preset">清空</button>`
               : ''
           }
@@ -3198,7 +3466,7 @@ function renderWorldbookSourcePaneHtml() {
           <button type="button" class="st-ps-text-act" data-action="select-all-visible-wb">全选</button>
           ${
             checkedItems.length > 0
-              ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="${toPresetTarget ? 'stage-wb-into-preset' : 'stage-wb-into-wb'}">放进 B (${checkedItems.length})</button>
+              ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="open-insert-pos-picker" title="点击选择放进 B 的哪个位置">放进 B (${checkedItems.length})</button>
                  <button type="button" class="st-ps-text-act" data-action="clear-selected-wb">清空</button>`
               : ''
           }
@@ -3240,22 +3508,55 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
   ].join('');
 
   const batches = getPresetBatches(state.presetTargetName);
+  const stagedGroups = getStagedPresetSourceGroups();
   const stagedCount = draft ? draft.stagedMeta.size : 0;
+  const totalUnsewBadgeCount = stagedCount + batches.reduce((acc, b) => acc + (b.itemIds?.length || 0), 0);
+
+  const savedBatchByItemId = new Map();
+  for (const b of batches) {
+    for (const id of b.itemIds || []) {
+      if (!savedBatchByItemId.has(id)) {
+        savedBatchByItemId.set(id, b);
+      }
+    }
+  }
 
   const historyDrawerHtml = state.presetShowHistoryDrawer
     ? `<div class="st-ps-drawer-box">
         <div class="st-ps-drawer-head">
-          <span>已保存的缝合批次（点击拆回可整包移除该来源条目）</span>
-          <button type="button" class="st-ps-link-btn" data-action="toggle-preset-history-drawer">收起</button>
+          <span>拆回管理（支持拆回本次新放入条目与历史缝合批次）</span>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            ${
+              stagedCount > 0
+                ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="unstitch-all-staged-preset">全部拆回新插入 (${stagedCount})</button>`
+                : ''
+            }
+            <button type="button" class="st-ps-icon-act" data-action="toggle-preset-history-drawer" title="收起">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
         </div>
         ${
-          batches.length === 0
-            ? '<div class="st-ps-muted">该预设暂无历史缝合批次记录</div>'
-            : batches
-                .map(
+          stagedGroups.length === 0 && batches.length === 0
+            ? '<div class="st-ps-muted">当前预设暂无新放入条目或历史缝合批次（从 A 放入条目后可在此一键拆回）</div>'
+            : [
+                ...stagedGroups.map(
+                  (g) => `
+              <div class="st-ps-history-item is-staged-batch">
+                <div class="st-ps-history-meta">
+                  <span class="st-ps-staged-tag">本次新放入</span>
+                  <b>${escapeHtml(g.sourceName)}</b>
+                  <span class="st-ps-meta-tag">${g.itemIds.length}项</span>
+                  <div class="st-ps-muted st-ps-ellipsis">${escapeHtml(g.items.map((x) => x.name).join(' / '))}</div>
+                </div>
+                <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="unstitch-staged-preset-source" data-source-name="${escapeAttr(g.sourceName)}">拆回</button>
+              </div>`
+                ),
+                ...batches.map(
                   (b) => `
               <div class="st-ps-history-item">
                 <div class="st-ps-history-meta">
+                  <span class="st-ps-meta-tag">已保存批次</span>
                   <b>${escapeHtml(b.sourceName)}</b>
                   <span class="st-ps-meta-tag">${(b.itemIds || []).length}项</span>
                   <span class="st-ps-muted">${escapeHtml(formatShortTime(b.stitchedAt))}</span>
@@ -3263,8 +3564,8 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
                 </div>
                 <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="unstitch-preset-batch" data-batch-id="${escapeAttr(b.batchId)}">拆回</button>
               </div>`
-                )
-                .join('')
+                ),
+              ].join('')
         }
       </div>`
     : '';
@@ -3297,7 +3598,9 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
     orderedItems.forEach((item, idx) => {
       const isAnchor = state.presetAnchorTargetId === item.identifier;
       const isStaged = draft.stagedMeta.has(item.identifier);
+      const isJustInserted = state.justInsertedPresetIds.has(item.identifier);
       const stagedInfo = draft.stagedMeta.get(item.identifier);
+      const savedBatch = !isStaged ? savedBatchByItemId.get(item.identifier) : null;
       const isExpanded = state.expandedTargetPresetIds.has(item.identifier);
 
       if (isAnchor && state.presetAnchorPos === 'before') {
@@ -3305,7 +3608,7 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
       }
 
       listRowsHtml += `
-        <div class="st-ps-row st-ps-target-row ${isAnchor ? 'is-anchor-target' : ''} ${isStaged ? 'is-staged' : ''} ${item.isPureMarker ? 'is-marker' : ''}"
+        <div class="st-ps-row st-ps-target-row ${isAnchor ? 'is-anchor-target' : ''} ${isStaged ? 'is-staged' : ''} ${isJustInserted ? 'is-just-inserted' : ''} ${item.isPureMarker ? 'is-marker' : ''}"
              draggable="true"
              data-drag-kind="preset"
              data-target-preset-id="${escapeAttr(item.identifier)}">
@@ -3316,10 +3619,15 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
             <span class="st-ps-row-title" title="${escapeAttr(item.slotLabel || item.name)}">${escapeHtml(item.slotLabel || item.name)}</span>
             ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : item.isBuiltin ? '<span class="st-ps-meta-tag">内置</span>' : `<span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>`}
             ${!item.isPureMarker && item.injectionPosition === 1 ? `<span class="st-ps-meta-tag">@D${item.injectionDepth}</span>` : ''}
-            ${isStaged ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>` : ''}
+            ${
+              isStaged
+                ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>
+                   <button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-preset-item" data-item-id="${escapeAttr(item.identifier)}" title="从 B 中拆回此条">拆回</button>`
+                : savedBatch
+                  ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="unstitch-preset-batch" data-batch-id="${escapeAttr(savedBatch.batchId)}" title="来自「${escapeAttr(savedBatch.sourceName)}」，点击整批拆回">拆回</button>`
+                  : ''
+            }
             <div class="st-ps-row-btns">
-              <button type="button" class="st-ps-pos-chip ${isAnchor && state.presetAnchorPos === 'before' ? 'is-active' : ''}" data-action="set-preset-anchor-exact" data-item-id="${escapeAttr(item.identifier)}" data-pos="before" title="设为在此条目之前插入">插前</button>
-              <button type="button" class="st-ps-pos-chip ${isAnchor && state.presetAnchorPos === 'after' ? 'is-active' : ''}" data-action="set-preset-anchor-exact" data-item-id="${escapeAttr(item.identifier)}" data-pos="after" title="设为在此条目之后插入">插后</button>
               <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-item" data-dir="up" data-item-id="${escapeAttr(item.identifier)}" title="上移"><i class="fa-solid fa-arrow-up"></i></button>
               <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-item" data-dir="down" data-item-id="${escapeAttr(item.identifier)}" title="下移"><i class="fa-solid fa-arrow-down"></i></button>
               ${
@@ -3328,7 +3636,7 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
                   : `<button type="button" class="st-ps-icon-act" data-action="toggle-target-preset-expand" data-item-id="${escapeAttr(item.identifier)}" title="展开查看或微调"><i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-pen-to-square'}"></i></button>`
               }
               ${
-                item.isBuiltin
+                item.isBuiltin || isStaged || savedBatch
                   ? ''
                   : `<button type="button" class="st-ps-icon-act is-del" data-action="delete-draft-preset-item" data-item-id="${escapeAttr(item.identifier)}" title="从当前底板移除"><i class="fa-solid fa-xmark"></i></button>`
               }
@@ -3382,9 +3690,9 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
             ${renderPickerTriggerHtml('target')}
           </div>
           <span class="st-ps-mobile-target-hint">目标 B：<b>${escapeHtml(state.presetTargetName || '未选')}</b></span>
-          <button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer" title="按来源批次拆回">
+          <button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer" title="拆回新放入条目或历史批次">
             <i class="fa-solid fa-clock-rotate-left"></i>
-            <span>拆回${batches.length ? `(${batches.length})` : ''}</span>
+            <span>拆回${totalUnsewBadgeCount ? `(${totalUnsewBadgeCount})` : ''}</span>
           </button>
           ${
             draft?.dirty
@@ -3471,22 +3779,56 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
     : { sameTitleCount: 0, overlappingKeyCount: 0 };
 
   const batches = getWorldbookBatches(state.wbTargetName);
+  const stagedGroups = getStagedWbSourceGroups();
   const stagedCount = draft ? draft.stagedMeta.size : 0;
+  const totalUnsewBadgeCount = stagedCount + batches.reduce((acc, b) => acc + (b.uids?.length || 0), 0);
+
+  const savedBatchByUid = new Map();
+  for (const b of batches) {
+    for (const u of b.uids || []) {
+      const nu = Number(u);
+      if (Number.isInteger(nu) && !savedBatchByUid.has(nu)) {
+        savedBatchByUid.set(nu, b);
+      }
+    }
+  }
 
   const historyDrawerHtml = state.wbShowHistoryDrawer
     ? `<div class="st-ps-drawer-box">
         <div class="st-ps-drawer-head">
-          <span>已保存的缝合批次（点击拆回可整包移除）</span>
-          <button type="button" class="st-ps-link-btn" data-action="toggle-wb-history-drawer">收起</button>
+          <span>拆回管理（支持拆回本次新放入条目与历史缝合批次）</span>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            ${
+              stagedCount > 0
+                ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="unstitch-all-staged-wb">全部拆回新插入 (${stagedCount})</button>`
+                : ''
+            }
+            <button type="button" class="st-ps-icon-act" data-action="toggle-wb-history-drawer" title="收起">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
         </div>
         ${
-          isBlankBase || batches.length === 0
-            ? '<div class="st-ps-muted">当前世界书暂无历史缝合批次记录</div>'
-            : batches
-                .map(
+          stagedGroups.length === 0 && (isBlankBase || batches.length === 0)
+            ? '<div class="st-ps-muted">当前世界书暂无新放入条目或历史缝合批次（从 A 放入条目后可在此一键拆回）</div>'
+            : [
+                ...stagedGroups.map(
+                  (g) => `
+              <div class="st-ps-history-item is-staged-batch">
+                <div class="st-ps-history-meta">
+                  <span class="st-ps-staged-tag">本次新放入</span>
+                  <b>${escapeHtml(g.sourceName)}</b>
+                  <span class="st-ps-meta-tag">${g.uids.length}条</span>
+                  <div class="st-ps-muted st-ps-ellipsis">${escapeHtml(g.items.map((x) => x.name).join(' / '))}</div>
+                </div>
+                <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="unstitch-staged-wb-source" data-source-name="${escapeAttr(g.sourceName)}">拆回</button>
+              </div>`
+                ),
+                ...batches.map(
                   (b) => `
               <div class="st-ps-history-item">
                 <div class="st-ps-history-meta">
+                  <span class="st-ps-meta-tag">已保存批次</span>
                   <b>${escapeHtml(b.sourceName)}</b>
                   <span class="st-ps-meta-tag">${(b.uids || []).length}条</span>
                   <span class="st-ps-muted">${escapeHtml(formatShortTime(b.stitchedAt))}</span>
@@ -3494,8 +3836,8 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
                 </div>
                 <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="unstitch-wb-batch" data-batch-id="${escapeAttr(b.batchId)}">拆回</button>
               </div>`
-                )
-                .join('')
+                ),
+              ].join('')
         }
       </div>`
     : '';
@@ -3536,7 +3878,9 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
         state.wbAnchorTargetUid !== '__BOTTOM__' &&
         Number(state.wbAnchorTargetUid) === item.uid;
       const isStaged = draft.stagedMeta.has(item.uid);
+      const isJustInserted = state.justInsertedWbUids.has(item.uid);
       const stagedInfo = draft.stagedMeta.get(item.uid);
+      const savedBatch = !isStaged ? savedBatchByUid.get(item.uid) : null;
       const isExpanded = state.expandedTargetWbUids.has(item.uid);
       const posText =
         item.position === 4
@@ -3548,7 +3892,7 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
       }
 
       listRowsHtml += `
-        <div class="st-ps-row st-ps-target-row ${isAnchor ? 'is-anchor-target' : ''} ${isStaged ? 'is-staged' : ''}"
+        <div class="st-ps-row st-ps-target-row ${isAnchor ? 'is-anchor-target' : ''} ${isStaged ? 'is-staged' : ''} ${isJustInserted ? 'is-just-inserted' : ''}"
              draggable="true"
              data-drag-kind="wb"
              data-target-wb-uid="${item.uid}">
@@ -3559,14 +3903,23 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
             <span class="st-ps-lamp ${item.constant ? 'is-const' : 'is-key'} interactable" data-action="toggle-target-wb-lamp" data-uid="${item.uid}" title="点击切换 常驻 / 关键词"></span>
             <span class="st-ps-row-title" title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</span>
             <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
-            ${isStaged ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>` : ''}
+            ${
+              isStaged
+                ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(stagedInfo?.sourceName || '')}">新插入</span>
+                   <button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-wb-item" data-uid="${item.uid}" title="从 B 中拆回此条">拆回</button>`
+                : savedBatch
+                  ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="unstitch-wb-batch" data-batch-id="${escapeAttr(savedBatch.batchId)}" title="来自「${escapeAttr(savedBatch.sourceName)}」，点击整批拆回">拆回</button>`
+                  : ''
+            }
             <div class="st-ps-row-btns">
-              <button type="button" class="st-ps-pos-chip ${isAnchor && state.wbAnchorPos === 'before' ? 'is-active' : ''}" data-action="set-wb-anchor-exact" data-uid="${item.uid}" data-pos="before">插前</button>
-              <button type="button" class="st-ps-pos-chip ${isAnchor && state.wbAnchorPos === 'after' ? 'is-active' : ''}" data-action="set-wb-anchor-exact" data-uid="${item.uid}" data-pos="after">插后</button>
               <button type="button" class="st-ps-icon-act" data-action="move-draft-wb-item" data-dir="up" data-uid="${item.uid}" title="上移"><i class="fa-solid fa-arrow-up"></i></button>
               <button type="button" class="st-ps-icon-act" data-action="move-draft-wb-item" data-dir="down" data-uid="${item.uid}" title="下移"><i class="fa-solid fa-arrow-down"></i></button>
               <button type="button" class="st-ps-icon-act" data-action="toggle-target-wb-expand" data-uid="${item.uid}" title="展开查看或微调"><i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-pen-to-square'}"></i></button>
-              <button type="button" class="st-ps-icon-act is-del" data-action="delete-draft-wb-item" data-uid="${item.uid}" title="删除此条"><i class="fa-solid fa-xmark"></i></button>
+              ${
+                isStaged || savedBatch
+                  ? ''
+                  : `<button type="button" class="st-ps-icon-act is-del" data-action="delete-draft-wb-item" data-uid="${item.uid}" title="删除此条"><i class="fa-solid fa-xmark"></i></button>`
+              }
             </div>
           </div>
           ${
@@ -3616,14 +3969,10 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
             ${renderPickerTriggerHtml('target')}
           </div>
           <span class="st-ps-mobile-target-hint">目标 B：<b>${escapeHtml(isBlankBase ? '新建空白世界书' : state.wbTargetName)}</b></span>
-          ${
-            isBlankBase
-              ? ''
-              : `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.wbShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-wb-history-drawer">
-                  <i class="fa-solid fa-clock-rotate-left"></i>
-                  <span>拆回${batches.length ? `(${batches.length})` : ''}</span>
-                </button>`
-          }
+          <button type="button" class="menu_button interactable st-ps-compact-btn ${state.wbShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-wb-history-drawer" title="拆回新放入条目或历史批次">
+            <i class="fa-solid fa-clock-rotate-left"></i>
+            <span>拆回${totalUnsewBadgeCount ? `(${totalUnsewBadgeCount})` : ''}</span>
+          </button>
           ${
             draft?.dirty
               ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="reset-wb-draft">重置</button>`
@@ -3800,6 +4149,7 @@ function renderWorkbenchModal() {
         </div>
 
         ${renderResourcePickerPopoverHtml()}
+        ${renderInsertPositionPickerPopoverHtml()}
 
         <input id="st_ps_hidden_file_input" type="file" accept=".json,.png,application/json,image/png" multiple hidden />
       </div>
@@ -3812,6 +4162,23 @@ function renderWorkbenchModal() {
       el.scrollTop = savedScrolls.get(key);
     }
   });
+
+  if (state.pendingScrollToInserted) {
+    state.pendingScrollToInserted = false;
+    const rightList = modal.querySelector(
+      isUsingPresetTarget()
+        ? '[data-scroll-id="right-preset"]'
+        : '[data-scroll-id="right-wb"]'
+    );
+    const firstInsertedRow = rightList?.querySelector('.is-just-inserted');
+    if (rightList && firstInsertedRow) {
+      const targetTop =
+        firstInsertedRow.offsetTop -
+        rightList.offsetTop -
+        Math.max(24, (rightList.clientHeight - firstInsertedRow.offsetHeight) / 2);
+      rightList.scrollTop = Math.max(0, targetTop);
+    }
+  }
 }
 
 /* ============================================================================
@@ -3918,6 +4285,10 @@ function stageCheckedItemsIntoTargetPreset({ fromWorldbook = false } = {}) {
     sourceKind: fromWorldbook ? 'worldbook_convert' : 'preset',
   });
 
+  state.justInsertedPresetIds = new Set(created);
+  state.pendingScrollToInserted = created.length > 0;
+  state.mobilePane = 'right';
+
   if (fromWorldbook) state.selectedWbItemUids.clear();
   else state.selectedPresetItemIds.clear();
 
@@ -3945,6 +4316,10 @@ function stageCheckedItemsIntoTargetWb({ fromPreset = false } = {}) {
     sourceKind: fromPreset ? 'preset_convert' : 'worldbook',
   });
 
+  state.justInsertedWbUids = new Set(res.createdUids);
+  state.pendingScrollToInserted = res.createdUids.length > 0;
+  state.mobilePane = 'right';
+
   if (fromPreset) state.selectedPresetItemIds.clear();
   else state.selectedWbItemUids.clear();
 
@@ -3953,6 +4328,150 @@ function stageCheckedItemsIntoTargetWb({ fromPreset = false } = {}) {
     skippedCount: res.skippedCount,
     overwrittenCount: res.overwrittenCount,
   };
+}
+
+function openOrExecuteInsertPositionPicker(pendingSpec) {
+  state.insertPickerPending = pendingSpec;
+  const pendingItems = getPendingItemsForInsertPicker();
+  if (pendingItems.length === 0) {
+    state.insertPickerPending = null;
+    notifyToast('warning', '请先勾选要放进 B 的条目');
+    return;
+  }
+
+  // 若目标 B 是空白世界书（当前没有任何条目可选前后），直接放进去并跳到 B
+  if (!isUsingPresetTarget()) {
+    resetWbDraftFromHost(false);
+    const ordered = state.wbDraft
+      ? extractWorldbookInspectItems(state.wbDraft.data, state.wbDraft.uidOrder)
+      : [];
+    if (ordered.length === 0) {
+      executeInsertAtPickedPosition('__BOTTOM__', 'after');
+      return;
+    }
+  }
+
+  state.insertPickerOpen = true;
+  state.insertPickerSearch = '';
+  renderWorkbenchModal();
+  const modal = document.getElementById('st_ps_workbench_modal');
+  const searchInput = modal?.querySelector('[data-input="insert-pos-picker-search"]');
+  searchInput?.focus();
+}
+
+function executeInsertAtPickedPosition(targetVal, posVal) {
+  const pendingItems = getPendingItemsForInsertPicker();
+  if (pendingItems.length === 0) {
+    state.insertPickerOpen = false;
+    state.insertPickerPending = null;
+    renderWorkbenchModal();
+    return;
+  }
+
+  const usingPresetSrc = isUsingPresetSource();
+  const usingPresetTgt = isUsingPresetTarget();
+  const pendingMode = state.insertPickerPending?.mode || 'checked';
+  let posDesc = '';
+  let insertedCount = 0;
+
+  if (usingPresetTgt) {
+    resetPresetDraftFromHost(false);
+    const orderedBefore = state.presetDraft
+      ? extractPresetInspectItems(state.presetDraft.data).filter((x) => x.inOrder)
+      : [];
+    const anchorItem = orderedBefore.find((x) => x.identifier === targetVal);
+    if (targetVal === '__TOP__') posDesc = '列表最顶部';
+    else if (targetVal === '__BOTTOM__') posDesc = '列表最末尾';
+    else {
+      const title = anchorItem ? anchorItem.slotLabel || anchorItem.name : targetVal;
+      posDesc = `在「${title}」${posVal === 'before' ? '之前' : '之后'}`;
+    }
+
+    state.presetAnchorTargetId = targetVal || 'chatHistory';
+    state.presetAnchorPos = posVal === 'after' ? 'after' : 'before';
+
+    const modules = usingPresetSrc
+      ? pendingItems
+      : convertWorldbookEntriesToPresetModules(pendingItems, {
+          positionMode: state.convToPresetPositionMode,
+          customDepth: state.convToPresetDepth,
+        });
+    const sourceTitle = usingPresetSrc
+      ? getActivePresetSourceTitle() || '外部预设'
+      : getActiveWorldbookSourceTitle() || '世界书互转';
+
+    const createdIds = insertModulesIntoPresetDraft(modules, {
+      sourceName: sourceTitle,
+      sourceKind: usingPresetSrc ? 'preset' : 'worldbook_convert',
+    });
+    insertedCount = createdIds.length;
+    state.justInsertedPresetIds = new Set(createdIds);
+  } else {
+    resetWbDraftFromHost(false);
+    const orderedBefore = state.wbDraft
+      ? extractWorldbookInspectItems(state.wbDraft.data, state.wbDraft.uidOrder)
+      : [];
+    if (orderedBefore.length === 0) {
+      posDesc = '空白世界书起始处';
+      state.wbAnchorTargetUid = '__BOTTOM__';
+      state.wbAnchorPos = 'after';
+    } else if (targetVal === '__TOP__') {
+      posDesc = '列表最顶部';
+      state.wbAnchorTargetUid = '__TOP__';
+      state.wbAnchorPos = 'before';
+    } else if (targetVal === '__BOTTOM__') {
+      posDesc = '列表最末尾';
+      state.wbAnchorTargetUid = '__BOTTOM__';
+      state.wbAnchorPos = 'after';
+    } else {
+      const numUid = Number(targetVal);
+      const anchorItem = orderedBefore.find((x) => x.uid === numUid);
+      const title = anchorItem ? anchorItem.title : `#${targetVal}`;
+      posDesc = `在「${title}」${posVal === 'before' ? '之前' : '之后'}`;
+      state.wbAnchorTargetUid = Number.isInteger(numUid) ? numUid : '__BOTTOM__';
+      state.wbAnchorPos = posVal === 'before' ? 'before' : 'after';
+    }
+
+    const entries = !usingPresetSrc
+      ? pendingItems
+      : convertPresetModulesToWorldbookEntries(pendingItems, {
+          triggerMode: state.convToWbTriggerMode,
+          defaultKeyword: state.convToWbDefaultKey,
+          positionMode: state.convToWbPositionMode,
+          customDepth: state.convToWbDepth,
+        });
+    const sourceTitle = !usingPresetSrc
+      ? getActiveWorldbookSourceTitle() || '外部世界书'
+      : `${getActivePresetSourceTitle() || '预设'} (预设转入)`;
+
+    const res = insertEntriesIntoWbDraft(entries, {
+      sourceName: sourceTitle,
+      sourceKind: !usingPresetSrc ? 'worldbook' : 'preset_convert',
+    });
+    insertedCount = res.createdUids.length;
+    state.justInsertedWbUids = new Set(res.createdUids);
+  }
+
+  if (pendingMode === 'checked') {
+    if (usingPresetSrc) state.selectedPresetItemIds.clear();
+    else state.selectedWbItemUids.clear();
+  } else if (pendingMode === 'single') {
+    if (usingPresetSrc && state.insertPickerPending?.itemId) {
+      state.selectedPresetItemIds.delete(state.insertPickerPending.itemId);
+    } else if (!usingPresetSrc && Number.isInteger(state.insertPickerPending?.uid)) {
+      state.selectedWbItemUids.delete(state.insertPickerPending.uid);
+    }
+  }
+
+  state.insertPickerOpen = false;
+  state.insertPickerPending = null;
+  state.mobilePane = 'right';
+  state.pendingScrollToInserted = insertedCount > 0;
+  renderWorkbenchModal();
+
+  if (insertedCount > 0) {
+    notifyToast('success', `已放进 B：${posDesc}（共 ${insertedCount} 项）`);
+  }
 }
 
 async function commitPresetDraftSave({ fromWorldbook = false, downloadOnly = false } = {}) {
@@ -4084,23 +4603,28 @@ async function handleUnstitchPresetBatch(batchId) {
   const batch = batches.find((b) => b.batchId === batchId);
   if (!batch) return;
 
-  const ok = await confirmUserAction(
-    '拆回该来源批次？',
-    `将从预设「<b>${escapeHtml(targetName)}</b>」中移除来自「<b>${escapeHtml(batch.sourceName)}</b>」的 ${batch.itemIds.length} 个条目。`,
-    { okText: '确认拆回', danger: true }
-  );
-  if (!ok) return;
-
-  const curPreset = readHostOpenAiPreset(targetName);
+  const curPreset = readHostOpenAiPreset(targetName) || state.presetDraft?.data;
   if (!curPreset) return;
 
   const { nextPreset, removedCount } = unstitchBatchFromPresetData(curPreset, batch.itemIds);
   try {
     const isActive = getActiveOpenAiPresetName() === targetName;
     await saveHostOpenAiPreset(targetName, nextPreset, { switchActive: isActive });
+    state.loadedHostPresets.set(targetName, deepClone(nextPreset));
     removePresetBatchRecord(targetName, batchId);
-    resetPresetDraftFromHost(true);
-    notifyToast('success', `已从「${targetName}」拆回 ${removedCount} 个条目`);
+
+    // 同步从当前草稿移除该批次条目，同时保留当前未保存的其它新插入条目
+    if (state.presetDraft && state.presetDraft.baseName === targetName) {
+      for (const id of batch.itemIds || []) {
+        deletePresetDraftEntry(id);
+        state.justInsertedPresetIds.delete(id);
+      }
+      state.presetDraft.dirty = state.presetDraft.stagedMeta.size > 0;
+    } else {
+      resetPresetDraftFromHost(true);
+    }
+
+    notifyToast('success', `已从「${targetName}」拆回 ${removedCount || batch.itemIds.length} 个条目`);
     renderWorkbenchModal();
   } catch (err) {
     notifyToast('error', `拆回失败：${err?.message || err}`);
@@ -4114,24 +4638,29 @@ async function handleUnstitchWorldbookBatch(batchId) {
   const batch = batches.find((b) => b.batchId === batchId);
   if (!batch) return;
 
-  const ok = await confirmUserAction(
-    '拆回该来源批次？',
-    `将从世界书「<b>${escapeHtml(bookName)}</b>」中移除来自「<b>${escapeHtml(batch.sourceName)}</b>」的 ${batch.uids.length} 条设定。`,
-    { okText: '确认拆回', danger: true }
-  );
-  if (!ok) return;
-
   try {
-    const curWorld = await readHostWorldbook(bookName, { forceRefresh: true });
+    const curWorld =
+      (await readHostWorldbook(bookName, { forceRefresh: false })) || state.wbDraft?.data;
     const { nextWorld, removedCount } = unstitchBatchFromWorldbookData(
       curWorld,
       batch.uids,
       batchId
     );
     await saveHostWorldbook(bookName, nextWorld);
+    state.loadedHostWorldbooks.set(bookName, deepClone(nextWorld));
     removeWorldbookBatchRecord(bookName, batchId);
-    resetWbDraftFromHost(true);
-    notifyToast('success', `已从「${bookName}」拆回 ${removedCount} 条设定`);
+
+    if (state.wbDraft && state.wbDraft.baseName === bookName) {
+      for (const u of batch.uids || []) {
+        deleteWbDraftEntry(u);
+        state.justInsertedWbUids.delete(Number(u));
+      }
+      state.wbDraft.dirty = state.wbDraft.stagedMeta.size > 0;
+    } else {
+      resetWbDraftFromHost(true);
+    }
+
+    notifyToast('success', `已从「${bookName}」拆回 ${removedCount || batch.uids.length} 条设定`);
     renderWorkbenchModal();
   } catch (err) {
     notifyToast('error', `拆回失败：${err?.message || err}`);
@@ -4185,6 +4714,27 @@ function bindModalDelegatedEvents(modal) {
       const side = actionEl.getAttribute('data-side') || 'source';
       const val = actionEl.getAttribute('data-val') || '';
       await applyPickedResourceValue(side, val);
+      return;
+    }
+    if (action === 'open-insert-pos-picker') {
+      ev.stopPropagation();
+      openOrExecuteInsertPositionPicker({ mode: 'checked' });
+      return;
+    }
+    if (action === 'close-insert-pos-picker') {
+      if (actionEl.classList.contains('st-ps-picker-backdrop') && ev.target !== actionEl) {
+        return;
+      }
+      state.insertPickerOpen = false;
+      state.insertPickerPending = null;
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'confirm-insert-pos') {
+      ev.stopPropagation();
+      const targetVal = actionEl.getAttribute('data-target') || '__BOTTOM__';
+      const posVal = actionEl.getAttribute('data-pos') || 'after';
+      executeInsertAtPickedPosition(targetVal, posVal);
       return;
     }
     if (action === 'backdrop-close') {
@@ -4295,51 +4845,15 @@ function bindModalDelegatedEvents(modal) {
     if (action === 'quick-insert-preset-item') {
       ev.stopPropagation();
       const id = actionEl.getAttribute('data-item-id');
-      const all = extractPresetInspectItems(getActivePresetSourceData());
-      const found = all.find((x) => x.identifier === id && !x.isPureMarker);
-      if (!found) return;
-      if (isUsingPresetTarget()) {
-        insertModulesIntoPresetDraft([found], {
-          sourceName: getActivePresetSourceTitle() || '外部预设',
-          sourceKind: 'preset',
-        });
-      } else {
-        const conv = convertPresetModulesToWorldbookEntries([found], {
-          triggerMode: state.convToWbTriggerMode,
-          defaultKeyword: state.convToWbDefaultKey,
-          positionMode: state.convToWbPositionMode,
-          customDepth: state.convToWbDepth,
-        });
-        insertEntriesIntoWbDraft(conv, {
-          sourceName: `${getActivePresetSourceTitle() || '预设'} (预设转入)`,
-          sourceKind: 'preset_convert',
-        });
-      }
-      renderWorkbenchModal();
+      if (!id) return;
+      openOrExecuteInsertPositionPicker({ mode: 'single', itemId: id });
       return;
     }
     if (action === 'quick-insert-wb-item') {
       ev.stopPropagation();
       const uid = Number(actionEl.getAttribute('data-uid'));
-      const all = extractWorldbookInspectItems(getActiveWorldbookSourceDataSync());
-      const found = all.find((x) => x.uid === uid);
-      if (!found) return;
-      if (!isUsingPresetTarget()) {
-        insertEntriesIntoWbDraft([found], {
-          sourceName: getActiveWorldbookSourceTitle() || '外部世界书',
-          sourceKind: 'worldbook',
-        });
-      } else {
-        const conv = convertWorldbookEntriesToPresetModules([found], {
-          positionMode: state.convToPresetPositionMode,
-          customDepth: state.convToPresetDepth,
-        });
-        insertModulesIntoPresetDraft(conv, {
-          sourceName: getActiveWorldbookSourceTitle() || '世界书互转',
-          sourceKind: 'worldbook_convert',
-        });
-      }
-      renderWorkbenchModal();
+      if (!Number.isInteger(uid)) return;
+      openOrExecuteInsertPositionPicker({ mode: 'single', uid });
       return;
     }
 
@@ -4423,7 +4937,13 @@ function bindModalDelegatedEvents(modal) {
 
     // 右侧锚点选择（点击任意目标行 / 插前 / 插后）
     if (action === 'select-preset-anchor-row') {
-      if (ev.target.closest('.st-ps-row-btns') || ev.target.closest('.st-ps-cb')) return;
+      if (
+        ev.target.closest('.st-ps-row-btns') ||
+        ev.target.closest('.st-ps-cb') ||
+        ev.target.closest('.st-ps-inline-unsew-btn')
+      ) {
+        return;
+      }
       const id = actionEl.getAttribute('data-item-id');
       if (id) {
         if (state.presetAnchorTargetId === id) {
@@ -4455,7 +4975,8 @@ function bindModalDelegatedEvents(modal) {
       if (
         ev.target.closest('.st-ps-row-btns') ||
         ev.target.closest('.st-ps-cb') ||
-        ev.target.closest('.st-ps-lamp')
+        ev.target.closest('.st-ps-lamp') ||
+        ev.target.closest('.st-ps-inline-unsew-btn')
       ) {
         return;
       }
@@ -4535,11 +5056,51 @@ function bindModalDelegatedEvents(modal) {
     }
     if (action === 'delete-draft-preset-item') {
       ev.stopPropagation();
-      deletePresetDraftEntry(actionEl.getAttribute('data-item-id'));
+      const id = actionEl.getAttribute('data-item-id');
+      const wasStaged = state.presetDraft?.stagedMeta?.get(id);
+      deletePresetDraftEntry(id);
+      state.justInsertedPresetIds.delete(id);
+      if (state.presetDraft) {
+        state.presetDraft.dirty = state.presetDraft.stagedMeta.size > 0 || state.presetDraft.dirty;
+      }
+      if (wasStaged) {
+        notifyToast('info', `已从 B 拆回「${wasStaged.name || id}」`);
+      }
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'unstitch-all-staged-preset') {
+      ev.stopPropagation();
+      const ids = [...(state.presetDraft?.stagedMeta?.keys() || [])];
+      for (const id of ids) {
+        deletePresetDraftEntry(id);
+        state.justInsertedPresetIds.delete(id);
+      }
+      if (state.presetDraft) state.presetDraft.dirty = false;
+      notifyToast('success', `已全部拆回本次新放入的 ${ids.length} 个条目`);
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'unstitch-staged-preset-source') {
+      ev.stopPropagation();
+      const srcName = actionEl.getAttribute('data-source-name') || '';
+      const ids = [];
+      for (const [id, meta] of state.presetDraft?.stagedMeta?.entries() || []) {
+        if (String(meta?.sourceName || '') === srcName) ids.push(id);
+      }
+      for (const id of ids) {
+        deletePresetDraftEntry(id);
+        state.justInsertedPresetIds.delete(id);
+      }
+      if (state.presetDraft) {
+        state.presetDraft.dirty = state.presetDraft.stagedMeta.size > 0;
+      }
+      notifyToast('success', `已从 B 拆回来自「${srcName}」的 ${ids.length} 个条目`);
       renderWorkbenchModal();
       return;
     }
     if (action === 'reset-preset-draft') {
+      state.justInsertedPresetIds.clear();
       resetPresetDraftFromHost(true);
       renderWorkbenchModal();
       return;
@@ -4583,11 +5144,48 @@ function bindModalDelegatedEvents(modal) {
     }
     if (action === 'delete-draft-wb-item') {
       ev.stopPropagation();
-      deleteWbDraftEntry(actionEl.getAttribute('data-uid'));
+      const uid = Number(actionEl.getAttribute('data-uid'));
+      const wasStaged = state.wbDraft?.stagedMeta?.get(uid);
+      deleteWbDraftEntry(uid);
+      state.justInsertedWbUids.delete(uid);
+      if (wasStaged) {
+        notifyToast('info', `已从 B 拆回「${wasStaged.name || `#${uid}`}」`);
+      }
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'unstitch-all-staged-wb') {
+      ev.stopPropagation();
+      const uids = [...(state.wbDraft?.stagedMeta?.keys() || [])];
+      for (const u of uids) {
+        deleteWbDraftEntry(u);
+        state.justInsertedWbUids.delete(Number(u));
+      }
+      if (state.wbDraft) state.wbDraft.dirty = false;
+      notifyToast('success', `已全部拆回本次新放入的 ${uids.length} 条设定`);
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'unstitch-staged-wb-source') {
+      ev.stopPropagation();
+      const srcName = actionEl.getAttribute('data-source-name') || '';
+      const uids = [];
+      for (const [u, meta] of state.wbDraft?.stagedMeta?.entries() || []) {
+        if (String(meta?.sourceName || '') === srcName) uids.push(Number(u));
+      }
+      for (const u of uids) {
+        deleteWbDraftEntry(u);
+        state.justInsertedWbUids.delete(Number(u));
+      }
+      if (state.wbDraft) {
+        state.wbDraft.dirty = state.wbDraft.stagedMeta.size > 0;
+      }
+      notifyToast('success', `已从 B 拆回来自「${srcName}」的 ${uids.length} 条设定`);
       renderWorkbenchModal();
       return;
     }
     if (action === 'reset-wb-draft') {
+      state.justInsertedWbUids.clear();
       resetWbDraftFromHost(true);
       renderWorkbenchModal();
       return;
@@ -4924,6 +5522,19 @@ function bindModalDelegatedEvents(modal) {
       state.pickerSearch = target.value;
       renderWorkbenchModal();
       const nextInput = modal.querySelector('[data-input="resource-picker-search"]');
+      if (nextInput) {
+        nextInput.focus();
+        try {
+          nextInput.setSelectionRange(cursor, cursor);
+        } catch (_e) {}
+      }
+      return;
+    }
+    if (inputKey === 'insert-pos-picker-search') {
+      const cursor = target.selectionStart;
+      state.insertPickerSearch = target.value;
+      renderWorkbenchModal();
+      const nextInput = modal.querySelector('[data-input="insert-pos-picker-search"]');
       if (nextInput) {
         nextInput.focus();
         try {
