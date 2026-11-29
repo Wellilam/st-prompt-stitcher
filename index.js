@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.2.6';
+const CURRENT_EXT_VERSION = '1.3.0';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -109,15 +109,17 @@ const state = {
   // 左侧预设素材状态
   presetSourceType: 'host', // 'host' | 'external'
   presetSourceKey: '',
-  presetSourceFilter: 'custom', // 'custom' | 'with_builtin' | 'enabled' | 'all'
+  presetSourceFilter: 'custom', // 'custom' | 'regex_only' | 'prompt_only' | 'with_builtin' | 'enabled' | 'all'
   presetSourceSearch: '',
   selectedPresetItemIds: new Set(),
+  selectedPresetRegexIds: new Set(),
   lastClickedPresetItemId: '',
   expandedPresetPreviewIds: new Set(),
+  expandedPresetRegexPreviewIds: new Set(),
 
   // 右侧目标预设草稿与任意条目定位状态
   presetTargetName: '',
-  presetDraft: null, // { baseName, data, stagedMeta: Map<id, { sourceName, sourceKind, name }>, dirty: boolean }
+  presetDraft: null, // { baseName, data, stagedMeta: Map, stagedRegexMeta: Map, dirty: boolean }
   presetAnchorTargetId: 'chatHistory', // '__TOP__' | '__BOTTOM__' | entry identifier
   presetAnchorPos: 'before', // 'before' | 'after'
   presetDefaultEnable: true,
@@ -128,6 +130,7 @@ const state = {
   presetSwitchActiveAfterSave: true,
   presetShowHistoryDrawer: false,
   expandedTargetPresetIds: new Set(),
+  expandedTargetRegexIds: new Set(),
 
   // 左侧世界书素材状态
   wbSourceType: 'host', // 'host' | 'external'
@@ -171,7 +174,9 @@ const state = {
   insertPickerOpen: false,
   insertPickerSearch: '',
   insertPickerPending: null, // { mode: 'checked' | 'single', itemId?: string, uid?: number }
+  insertPickerIncludeMatchedRegexes: true,
   justInsertedPresetIds: new Set(),
+  justInsertedRegexIds: new Set(),
   justInsertedWbUids: new Set(),
   pendingScrollToInserted: false,
 
@@ -436,6 +441,7 @@ function readLivePanelOpenAiPresetIfActive(name) {
     return null;
   }
 
+  const baseStored = state.loadedHostPresets.get(target) || {};
   const pm = getOpenAiPresetManager();
   if (pm && typeof pm.getPresetSettings === 'function') {
     try {
@@ -447,7 +453,17 @@ function readLivePanelOpenAiPresetIfActive(name) {
         Array.isArray(liveSettings.prompts) &&
         liveSettings.prompts.length > 0
       ) {
-        return ensureValidOpenAiPresetStructure(deepClone(liveSettings));
+        const mergedExt = {
+          ...(baseStored.extensions || {}),
+          ...(liveSettings.extensions || {}),
+        };
+        return ensureValidOpenAiPresetStructure(
+          deepClone({
+            ...baseStored,
+            ...liveSettings,
+            extensions: mergedExt,
+          })
+        );
       }
     } catch (err) {
       console.warn(`[${MODULE_ID}] pm.getPresetSettings 读取异常:`, err);
@@ -464,11 +480,15 @@ function readLivePanelOpenAiPresetIfActive(name) {
       Array.isArray(liveOai.prompts) &&
       liveOai.prompts.length > 0
     ) {
-      const baseStored = state.loadedHostPresets.get(target) || {};
+      const mergedExt = {
+        ...(baseStored.extensions || {}),
+        ...(liveOai.extensions || {}),
+      };
       return ensureValidOpenAiPresetStructure(
         deepClone({
           ...baseStored,
           ...liveOai,
+          extensions: mergedExt,
         })
       );
     }
@@ -680,6 +700,24 @@ async function saveHostOpenAiPreset(targetName, presetData, { switchActive = tru
   const pm = getOpenAiPresetManager();
   const prevSelected = getActiveOpenAiPresetName();
 
+  const syncActiveHostPresetExtensions = (savedName) => {
+    try {
+      const ctx = getContext();
+      const curActive = getActiveOpenAiPresetName();
+      if (
+        ctx?.chatCompletionSettings &&
+        curActive &&
+        curActive.toLowerCase() === String(savedName || '').toLowerCase()
+      ) {
+        ctx.chatCompletionSettings.extensions = {
+          ...(ctx.chatCompletionSettings.extensions || {}),
+          ...(payload.extensions || {}),
+          regex_scripts: deepClone(payload.extensions?.regex_scripts || []),
+        };
+      }
+    } catch (_e) {}
+  };
+
   if (pm && typeof pm.savePreset === 'function') {
     await pm.savePreset(cleanName, payload, {
       skipUpdate: false,
@@ -697,6 +735,7 @@ async function saveHostOpenAiPreset(targetName, presetData, { switchActive = tru
         await pm.selectPreset?.(prevSelected);
       } catch (_e) {}
     }
+    syncActiveHostPresetExtensions(resolvedSavedName);
     return resolvedSavedName;
   }
 
@@ -716,6 +755,7 @@ async function saveHostOpenAiPreset(targetName, presetData, { switchActive = tru
   const savedName = String(resJson?.name || cleanName);
   state.loadedHostPresets.set(savedName, deepClone(payload));
   refreshHostPresetNames();
+  syncActiveHostPresetExtensions(savedName);
   return savedName;
 }
 
@@ -1030,7 +1070,160 @@ function ensureValidOpenAiPresetStructure(presetData) {
 
   ensureBucket(100000, DEFAULT_ORDER_IDENTIFIERS_100000);
   ensureBucket(100001, DEFAULT_ORDER_IDENTIFIERS_100001);
+
+  if (!next.extensions || typeof next.extensions !== 'object' || Array.isArray(next.extensions)) {
+    next.extensions = {};
+  }
+  const rawRegexList = Array.isArray(next.extensions.regex_scripts)
+    ? next.extensions.regex_scripts
+    : Array.isArray(next.regex_scripts)
+      ? next.regex_scripts
+      : Array.isArray(next.extensions.regex)
+        ? next.extensions.regex
+        : [];
+  const usedRegexIds = new Set();
+  next.extensions.regex_scripts = rawRegexList
+    .filter((r) => r && typeof r === 'object' && !Array.isArray(r))
+    .map((r, idx) => normalizeSinglePresetRegexScript(r, idx, usedRegexIds));
+
   return next;
+}
+
+function looksLikeRegexScriptObject(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  return (
+    Object.hasOwn(item, 'findRegex') ||
+    Object.hasOwn(item, 'scriptName') ||
+    (Object.hasOwn(item, 'regex') && Object.hasOwn(item, 'replaceString'))
+  );
+}
+
+function normalizeSinglePresetRegexScript(raw, fallbackIdx = 0, usedIdsSet = null) {
+  const r = raw && typeof raw === 'object' ? deepClone(raw) : {};
+  let id = String(r.id || '').trim();
+  if (!id || (usedIdsSet && usedIdsSet.has(id))) {
+    id = `st_ps_rx_${Date.now().toString(36)}_${fallbackIdx}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+  if (usedIdsSet) usedIdsSet.add(id);
+
+  const scriptName = String(r.scriptName ?? r.name ?? `正则脚本_${fallbackIdx + 1}`).trim();
+  const findRegex = String(r.findRegex ?? r.regex ?? '');
+  const replaceString = String(r.replaceString ?? r.replace ?? '');
+  const trimStrings = Array.isArray(r.trimStrings)
+    ? r.trimStrings.map((s) => String(s ?? ''))
+    : typeof r.trimStrings === 'string' && r.trimStrings.trim()
+      ? r.trimStrings.split('\n')
+      : [];
+  const placement = Array.isArray(r.placement) && r.placement.length > 0
+    ? r.placement.map((n) => Number(n)).filter(Number.isInteger)
+    : [2];
+
+  return {
+    ...r,
+    id,
+    scriptName,
+    findRegex,
+    replaceString,
+    trimStrings,
+    placement,
+    disabled: Boolean(r.disabled),
+    markdownOnly: Boolean(r.markdownOnly),
+    promptOnly: Boolean(r.promptOnly),
+    runOnEdit: r.runOnEdit !== undefined ? Boolean(r.runOnEdit) : true,
+    substituteRegex: Number.isFinite(Number(r.substituteRegex))
+      ? Number(r.substituteRegex)
+      : 0,
+    minDepth:
+      r.minDepth === null || r.minDepth === undefined || r.minDepth === ''
+        ? null
+        : Number(r.minDepth),
+    maxDepth:
+      r.maxDepth === null || r.maxDepth === undefined || r.maxDepth === ''
+        ? null
+        : Number(r.maxDepth),
+  };
+}
+
+function describeRegexScopeBadge(rx) {
+  const pl = Array.isArray(rx?.placement) ? rx.placement : [2];
+  const parts = [];
+  if (pl.includes(2)) parts.push('AI输出');
+  if (pl.includes(1)) parts.push('用户输入');
+  if (pl.includes(5)) parts.push('世界书');
+  if (pl.includes(6)) parts.push('思维链');
+  if (parts.length === 0) parts.push('AI输出');
+  const stage = rx?.markdownOnly ? '仅显示' : rx?.promptOnly ? '仅提示词' : '';
+  return stage ? `${parts[0]}·${stage}` : parts.join('/');
+}
+
+function extractPresetRegexInspectItems(presetData) {
+  if (!presetData || typeof presetData !== 'object') return [];
+  const rawList = Array.isArray(presetData?.extensions?.regex_scripts)
+    ? presetData.extensions.regex_scripts
+    : Array.isArray(presetData?.regex_scripts)
+      ? presetData.regex_scripts
+      : [];
+  const usedIds = new Set();
+  return rawList
+    .filter((r) => r && typeof r === 'object' && !Array.isArray(r))
+    .map((r, idx) => {
+      const norm = normalizeSinglePresetRegexScript(r, idx, usedIds);
+      return {
+        id: norm.id,
+        scriptName: norm.scriptName,
+        findRegex: norm.findRegex,
+        replaceString: norm.replaceString,
+        placement: norm.placement,
+        enabled: !norm.disabled,
+        markdownOnly: norm.markdownOnly,
+        promptOnly: norm.promptOnly,
+        scopeLabel: describeRegexScopeBadge(norm),
+        raw: norm,
+      };
+    });
+}
+
+/**
+ * 智能识别某条提示词在源预设 A 中是否有配套关联正则（按 XML 标签名与标题特征词双向匹配）
+ */
+function findMatchingRegexesForPromptItem(promptItem, regexItems) {
+  if (!promptItem || promptItem.isPureMarker || !Array.isArray(regexItems) || regexItems.length === 0) {
+    return [];
+  }
+  const content = String(promptItem.content || '');
+  const title = stripProvenanceTitlePrefix(promptItem.name || '');
+
+  // 1) 提取提示词正文中的自定义标签名（如 <thinking>, <details>, <summary>, <status>, <cot>, <scene>）
+  const genericHtmlTags = new Set(['br', 'hr', 'div', 'span', 'b', 'i', 'u', 'p', 'a', 'ul', 'ol', 'li']);
+  const tagSet = new Set();
+  const tagMatches = content.matchAll(/<\/?([A-Za-z][A-Za-z0-9_-]{1,24})\b/g);
+  for (const m of tagMatches) {
+    const t = String(m[1] || '').toLowerCase();
+    if (t && !genericHtmlTags.has(t)) tagSet.add(t);
+  }
+
+  // 2) 提取提示词标题中的 2 字以上中文核心词或 3 字母以上英文词
+  const stopWords = new Set(['预设', '模块', '条目', '提示', '提示词', '指令', '规则', '通用', '全局', '轻量']);
+  const titleTokens = (title.match(/[\u4e00-\u9fa5]{2,8}|[A-Za-z]{3,16}/g) || [])
+    .map((t) => t.toLowerCase())
+    .filter((t) => !stopWords.has(t));
+
+  return regexItems.filter((rx) => {
+    const findLower = String(rx.findRegex || '').toLowerCase();
+    const rxNameLower = String(rx.scriptName || '').toLowerCase();
+
+    for (const tag of tagSet) {
+      if (findLower.includes(tag) || rxNameLower.includes(tag)) {
+        return true;
+      }
+    }
+    for (const tok of titleTokens) {
+      if (tok.length >= 2 && (rxNameLower.includes(tok) || findLower.includes(tok))) {
+        return true;
+      }
+    }
+    return false;
+  });
 }
 
 function extractPresetInspectItems(presetData) {
@@ -1191,6 +1384,7 @@ function resetPresetDraftFromHost(force = false) {
     baseSnapshot: deepClone(normalized),
     data: normalized,
     stagedMeta: new Map(),
+    stagedRegexMeta: new Map(),
     dirty: false,
     hydrated: true,
   };
@@ -1377,10 +1571,125 @@ function deletePresetDraftEntry(itemId) {
   state.presetDraft.dirty = true;
 }
 
-function unstitchBatchFromPresetData(presetData, itemIdsToRemove) {
+function insertRegexScriptsIntoPresetDraft(
+  regexItemsToInsert,
+  { sourceName = '外部预设', sourceKind = 'preset_regex' } = {}
+) {
+  resetPresetDraftFromHost(false);
+  if (!state.presetDraft || !Array.isArray(regexItemsToInsert) || regexItemsToInsert.length === 0) {
+    return [];
+  }
+
+  const draft = state.presetDraft;
+  if (!draft.data.extensions || typeof draft.data.extensions !== 'object') {
+    draft.data.extensions = {};
+  }
+  if (!Array.isArray(draft.data.extensions.regex_scripts)) {
+    draft.data.extensions.regex_scripts = [];
+  }
+
+  const list = draft.data.extensions.regex_scripts;
+  const usedIds = new Set(list.map((r) => String(r?.id || '')).filter(Boolean));
+  const cleanSource = String(sourceName || '外部预设').trim();
+  const createdRegexIds = [];
+
+  regexItemsToInsert.forEach((rxItem, idx) => {
+    const rawRx = deepClone(rxItem.raw || rxItem);
+    const baseName = String(rawRx.scriptName || rxItem.scriptName || `正则_${idx + 1}`).trim();
+    const prefix = state.presetAddSourcePrefix && cleanSource ? `[${cleanSource}] ` : '';
+    const finalScriptName = baseName.startsWith(`[${cleanSource}]`)
+      ? baseName
+      : `${prefix}${baseName}`;
+
+    // 若目标预设 B 中已有同名且同表达式的正则，则原地更新避免重复堆叠
+    const existingHit = list.find(
+      (r) =>
+        stripProvenanceTitlePrefix(r?.scriptName).toLowerCase() ===
+          stripProvenanceTitlePrefix(baseName).toLowerCase() &&
+        String(r?.findRegex || '') === String(rawRx.findRegex || '')
+    );
+
+    if (existingHit) {
+      const keepId = String(existingHit.id);
+      const updated = normalizeSinglePresetRegexScript(
+        { ...rawRx, id: keepId, scriptName: finalScriptName },
+        idx
+      );
+      Object.assign(existingHit, updated);
+      createdRegexIds.push(keepId);
+      draft.stagedRegexMeta.set(keepId, {
+        sourceName: cleanSource,
+        sourceKind,
+        name: finalScriptName,
+      });
+      return;
+    }
+
+    const freshRx = normalizeSinglePresetRegexScript(
+      { ...rawRx, id: '', scriptName: finalScriptName },
+      list.length + idx,
+      usedIds
+    );
+    list.push(freshRx);
+    createdRegexIds.push(freshRx.id);
+    draft.stagedRegexMeta.set(freshRx.id, {
+      sourceName: cleanSource,
+      sourceKind,
+      name: finalScriptName,
+    });
+  });
+
+  if (createdRegexIds.length > 0) {
+    draft.dirty = true;
+  }
+  return createdRegexIds;
+}
+
+function stepMovePresetDraftRegex(regexId, direction) {
+  if (!state.presetDraft || !regexId) return;
+  const list = state.presetDraft.data?.extensions?.regex_scripts;
+  if (!Array.isArray(list)) return;
+  const idx = list.findIndex((r) => String(r?.id || '') === String(regexId));
+  if (idx < 0) return;
+  const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= list.length) return;
+  const tmp = list[idx];
+  list[idx] = list[swapIdx];
+  list[swapIdx] = tmp;
+  state.presetDraft.dirty = true;
+}
+
+function togglePresetDraftRegexEnabled(regexId) {
+  if (!state.presetDraft || !regexId) return;
+  const list = state.presetDraft.data?.extensions?.regex_scripts;
+  if (!Array.isArray(list)) return;
+  const target = list.find((r) => String(r?.id || '') === String(regexId));
+  if (!target) return;
+  target.disabled = !target.disabled;
+  state.presetDraft.dirty = true;
+}
+
+function deletePresetDraftRegex(regexId) {
+  if (!state.presetDraft || !regexId) return;
+  const idStr = String(regexId);
+  const list = state.presetDraft.data?.extensions?.regex_scripts;
+  if (Array.isArray(list)) {
+    state.presetDraft.data.extensions.regex_scripts = list.filter(
+      (r) => String(r?.id || '') !== idStr
+    );
+  }
+  state.presetDraft.stagedRegexMeta?.delete(idStr);
+  state.expandedTargetRegexIds.delete(idStr);
+  state.justInsertedRegexIds.delete(idStr);
+  state.presetDraft.dirty = true;
+}
+
+function unstitchBatchFromPresetData(presetData, itemIdsToRemove, regexIdsToRemove = []) {
   const removeSet = new Set((itemIdsToRemove || []).map((x) => String(x || '')).filter(Boolean));
+  const removeRxSet = new Set((regexIdsToRemove || []).map((x) => String(x || '')).filter(Boolean));
   const nextPreset = ensureValidOpenAiPresetStructure(deepClone(presetData || {}));
-  const beforeCount = nextPreset.prompts.length;
+  const beforePromptCount = nextPreset.prompts.length;
+  const beforeRxCount = (nextPreset.extensions?.regex_scripts || []).length;
 
   nextPreset.prompts = nextPreset.prompts.filter(
     (p) => !removeSet.has(String(p?.identifier || ''))
@@ -1392,8 +1701,21 @@ function unstitchBatchFromPresetData(presetData, itemIdsToRemove) {
       : [],
   }));
 
-  const removedCount = beforeCount - nextPreset.prompts.length;
-  return { nextPreset, removedCount };
+  if (Array.isArray(nextPreset.extensions?.regex_scripts) && removeRxSet.size > 0) {
+    nextPreset.extensions.regex_scripts = nextPreset.extensions.regex_scripts.filter(
+      (r) => !removeRxSet.has(String(r?.id || ''))
+    );
+  }
+
+  const removedPromptCount = beforePromptCount - nextPreset.prompts.length;
+  const removedRxCount =
+    beforeRxCount - (nextPreset.extensions?.regex_scripts || []).length;
+  return {
+    nextPreset,
+    removedCount: removedPromptCount + removedRxCount,
+    removedPromptCount,
+    removedRxCount,
+  };
 }
 
 /* ============================================================================
@@ -2129,6 +2451,31 @@ function parseExternalJsonPayload(fileName, rawText) {
     };
   }
 
+  // 1.5) 独立导出的酒馆正则脚本 JSON（单条正则对象或正则数组，免手动进正则面板导入，直接作为源 A 缝入预设 B）
+  if (
+    looksLikeRegexScriptObject(parsed) ||
+    (Array.isArray(parsed) && parsed.some(looksLikeRegexScriptObject)) ||
+    (Array.isArray(parsed?.regex_scripts) && parsed.regex_scripts.some(looksLikeRegexScriptObject))
+  ) {
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.regex_scripts)
+        ? parsed.regex_scripts
+        : [parsed];
+    const presetData = ensureValidOpenAiPresetStructure({
+      prompts: [],
+      extensions: {
+        regex_scripts: rawList,
+      },
+    });
+    return {
+      kind: 'preset',
+      subKind: 'regex_bundle',
+      sourceTitle: `${baseTitle} (本地正则)`,
+      presetData,
+    };
+  }
+
   // 2) 角色卡 V2 / V3 JSON（含内嵌 character_book）
   const charBook = parsed?.data?.character_book || parsed?.character_book;
   if (
@@ -2189,45 +2536,66 @@ function getPresetBatches(presetName) {
   return Array.isArray(list) ? list : [];
 }
 
-function commitStagedPresetLedgerBatches({ basePresetName, savedPresetName, stagedMeta, finalPresetData }) {
+function commitStagedPresetLedgerBatches({
+  basePresetName,
+  savedPresetName,
+  stagedMeta,
+  stagedRegexMeta,
+  finalPresetData,
+}) {
   const settings = getSettings();
   const validIds = new Set(
     (finalPresetData?.prompts || []).map((p) => String(p?.identifier || ''))
   );
+  const validRegexIds = new Set(
+    (finalPresetData?.extensions?.regex_scripts || []).map((r) => String(r?.id || ''))
+  );
 
-  let list = [];
-  if (basePresetName && basePresetName !== savedPresetName) {
-    list = deepClone(settings.ledger.presets[basePresetName] || [])
+  const filterExistingList = (rawList) =>
+    deepClone(rawList || [])
       .map((b) => ({
         ...b,
         itemIds: (b.itemIds || []).filter((id) => validIds.has(id)),
+        regexIds: (b.regexIds || []).filter((id) => validRegexIds.has(id)),
       }))
-      .filter((b) => b.itemIds.length > 0);
-  } else {
-    list = (settings.ledger.presets[savedPresetName] || [])
-      .map((b) => ({
-        ...b,
-        itemIds: (b.itemIds || []).filter((id) => validIds.has(id)),
-      }))
-      .filter((b) => b.itemIds.length > 0);
-  }
+      .filter((b) => b.itemIds.length > 0 || (b.regexIds && b.regexIds.length > 0));
+
+  let list =
+    basePresetName && basePresetName !== savedPresetName
+      ? filterExistingList(settings.ledger.presets[basePresetName])
+      : filterExistingList(settings.ledger.presets[savedPresetName]);
 
   const bySource = new Map();
-  for (const [id, meta] of (stagedMeta || new Map()).entries()) {
-    if (!validIds.has(id)) continue;
-    const key = `${meta.sourceKind}::${meta.sourceName}`;
-    if (!bySource.has(key)) {
-      bySource.set(key, {
-        sourceName: meta.sourceName,
-        sourceKind: meta.sourceKind,
+  const ensureGroup = (sourceName, sourceKind) => {
+    const cleanName = String(sourceName || '外部预设');
+    if (!bySource.has(cleanName)) {
+      bySource.set(cleanName, {
+        sourceName: cleanName,
+        sourceKind: sourceKind || 'preset',
         itemIds: [],
+        regexIds: [],
         itemNames: [],
       });
     }
-    const g = bySource.get(key);
+    return bySource.get(cleanName);
+  };
+
+  for (const [id, meta] of (stagedMeta || new Map()).entries()) {
+    if (!validIds.has(id)) continue;
+    const g = ensureGroup(meta.sourceName, meta.sourceKind);
     g.itemIds.push(id);
     const livePrompt = finalPresetData.prompts.find((p) => p.identifier === id);
     g.itemNames.push(String(livePrompt?.name || meta.name || id));
+  }
+
+  for (const [rxId, meta] of (stagedRegexMeta || new Map()).entries()) {
+    if (!validRegexIds.has(rxId)) continue;
+    const g = ensureGroup(meta.sourceName, meta.sourceKind);
+    g.regexIds.push(rxId);
+    const liveRx = (finalPresetData?.extensions?.regex_scripts || []).find(
+      (r) => String(r?.id || '') === rxId
+    );
+    g.itemNames.push(`[正则] ${String(liveRx?.scriptName || meta.name || rxId)}`);
   }
 
   for (const g of bySource.values()) {
@@ -2237,6 +2605,7 @@ function commitStagedPresetLedgerBatches({ basePresetName, savedPresetName, stag
       sourceKind: g.sourceKind,
       stitchedAt: new Date().toISOString(),
       itemIds: g.itemIds,
+      regexIds: g.regexIds,
       itemNames: g.itemNames,
     });
   }
@@ -2643,12 +3012,16 @@ async function ensureActiveResourcesHydrated() {
 }
 
 function getFilteredPresetSourceItems() {
+  if (state.presetSourceFilter === 'regex_only') return [];
   const srcData = getActivePresetSourceData();
   const allItems = extractPresetInspectItems(srcData);
   const q = state.presetSourceSearch.trim().toLowerCase();
 
   return allItems.filter((item) => {
-    if (state.presetSourceFilter === 'custom') {
+    if (
+      state.presetSourceFilter === 'custom' ||
+      state.presetSourceFilter === 'prompt_only'
+    ) {
       if (item.isBuiltin) return false;
     } else if (state.presetSourceFilter === 'with_builtin') {
       if (item.isPureMarker) return false;
@@ -2664,12 +3037,34 @@ function getFilteredPresetSourceItems() {
   });
 }
 
+function getFilteredPresetSourceRegexItems() {
+  if (state.presetSourceFilter === 'prompt_only') return [];
+  const srcData = getActivePresetSourceData();
+  const allRegexes = extractPresetRegexInspectItems(srcData);
+  const q = state.presetSourceSearch.trim().toLowerCase();
+
+  return allRegexes.filter((rx) => {
+    if (state.presetSourceFilter === 'enabled' && !rx.enabled) return false;
+    if (q) {
+      const hay = `${rx.scriptName}\n${rx.findRegex}\n${rx.replaceString}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
 function getCheckedPresetModulesInOrder() {
   const srcData = getActivePresetSourceData();
   const allItems = extractPresetInspectItems(srcData);
   return allItems.filter(
     (item) => !item.isPureMarker && state.selectedPresetItemIds.has(item.identifier)
   );
+}
+
+function getCheckedPresetRegexesInOrder() {
+  const srcData = getActivePresetSourceData();
+  const allRegexes = extractPresetRegexInspectItems(srcData);
+  return allRegexes.filter((rx) => state.selectedPresetRegexIds.has(rx.id));
 }
 
 function getFilteredWorldbookSourceItems() {
@@ -3096,30 +3491,56 @@ async function applyPickedResourceValue(side, val) {
 
 function getStagedPresetSourceGroups() {
   const draft = state.presetDraft;
-  if (!draft || !draft.stagedMeta || draft.stagedMeta.size === 0) return [];
+  if (!draft) return [];
+  const hasPrompts = draft.stagedMeta && draft.stagedMeta.size > 0;
+  const hasRegexes = draft.stagedRegexMeta && draft.stagedRegexMeta.size > 0;
+  if (!hasPrompts && !hasRegexes) return [];
+
   const promptMap = new Map(
     (draft.data?.prompts || []).map((p) => [String(p?.identifier || ''), p])
   );
+  const regexMap = new Map(
+    (draft.data?.extensions?.regex_scripts || []).map((r) => [String(r?.id || ''), r])
+  );
   const groups = new Map();
-  for (const [id, meta] of draft.stagedMeta.entries()) {
-    if (!promptMap.has(id)) continue;
-    const p = promptMap.get(id);
-    const srcName = String(meta?.sourceName || '外部预设');
-    if (!groups.has(srcName)) {
-      groups.set(srcName, {
-        sourceName: srcName,
-        sourceKind: meta?.sourceKind || 'preset',
+  const ensureGroup = (srcName, srcKind) => {
+    const clean = String(srcName || '外部预设');
+    if (!groups.has(clean)) {
+      groups.set(clean, {
+        sourceName: clean,
+        sourceKind: srcKind || 'preset',
         itemIds: [],
+        regexIds: [],
         items: [],
       });
     }
-    const g = groups.get(srcName);
+    return groups.get(clean);
+  };
+
+  for (const [id, meta] of (draft.stagedMeta || new Map()).entries()) {
+    if (!promptMap.has(id)) continue;
+    const p = promptMap.get(id);
+    const g = ensureGroup(meta?.sourceName, meta?.sourceKind);
     g.itemIds.push(id);
     g.items.push({
       id,
+      kind: 'prompt',
       name: String(p?.name || meta?.name || id),
     });
   }
+
+  for (const [rxId, meta] of (draft.stagedRegexMeta || new Map()).entries()) {
+    if (!regexMap.has(rxId)) continue;
+    const rx = regexMap.get(rxId);
+    const g = ensureGroup(meta?.sourceName, meta?.sourceKind);
+    g.regexIds.push(rxId);
+    g.items.push({
+      id: rxId,
+      kind: 'regex',
+      name: `[正则] ${String(rx?.scriptName || meta?.name || rxId)}`,
+    });
+  }
+
   return [...groups.values()];
 }
 
@@ -3194,12 +3615,32 @@ function describeCurrentTargetAnchorLabel() {
   return `在「${title}」${state.wbAnchorPos === 'before' ? '之前' : '之后'}`;
 }
 
+function getPendingCompanionRegexesForInsertPicker(pendingPromptItems) {
+  if (!isUsingPresetSource() || !isUsingPresetTarget()) return [];
+  const allRegexes = extractPresetRegexInspectItems(getActivePresetSourceData());
+  if (allRegexes.length === 0) return [];
+
+  const byId = new Map();
+  for (const rx of getCheckedPresetRegexesInOrder()) {
+    byId.set(rx.id, rx);
+  }
+  for (const item of pendingPromptItems || []) {
+    for (const matched of findMatchingRegexesForPromptItem(item, allRegexes)) {
+      if (!byId.has(matched.id)) {
+        byId.set(matched.id, matched);
+      }
+    }
+  }
+  return [...byId.values()];
+}
+
 function renderInsertPositionPickerPopoverHtml() {
   if (!state.insertPickerOpen) return '';
   const pendingItems = getPendingItemsForInsertPicker();
   if (pendingItems.length === 0) return '';
 
   const toPreset = isUsingPresetTarget();
+  const companionRegexes = getPendingCompanionRegexesForInsertPicker(pendingItems);
   const tgtSummary = getCurrentTargetSummary();
   const q = state.insertPickerSearch.trim().toLowerCase();
   const firstTitle = String(
@@ -3341,6 +3782,21 @@ function renderInsertPositionPickerPopoverHtml() {
                  placeholder="搜索 B 里的条目名称，点右侧「插在它前面 / 后面」…"
                  value="${escapeAttr(state.insertPickerSearch)}"
                  data-input="insert-pos-picker-search" />
+
+          ${
+            toPreset && companionRegexes.length > 0
+              ? `<label class="st-ps-regex-match-bar" title="勾选后将自动把这些配套预设正则一起缝进目标预设 B">
+                  <input type="checkbox"
+                         class="st-ps-cb"
+                         ${state.insertPickerIncludeMatchedRegexes ? 'checked' : ''}
+                         data-change="toggle-insert-picker-include-regexes" />
+                  <span class="st-ps-rx-tag">关联正则</span>
+                  <span class="st-ps-ellipsis" style="flex:1;">
+                    顺带缝入 ${companionRegexes.length} 条预设正则（${escapeHtml(companionRegexes.map((r) => r.scriptName).join('、'))}）
+                  </span>
+                </label>`
+              : ''
+          }
         </div>
 
         <div class="st-ps-picker-list" data-scroll-id="insert-pos-picker-list">
@@ -3353,57 +3809,119 @@ function renderInsertPositionPickerPopoverHtml() {
 
 function renderPresetSourcePaneHtml() {
   const extPresets = getExternalPresets();
+  const srcData = getActivePresetSourceData();
+  const allSourceRegexes = extractPresetRegexInspectItems(srcData);
   const visibleItems = getFilteredPresetSourceItems();
+  const visibleRegexItems = getFilteredPresetSourceRegexItems();
   const checkedItems = getCheckedPresetModulesInOrder();
+  const checkedRegexes = getCheckedPresetRegexesInOrder();
   const toPresetTarget = isUsingPresetTarget();
+  const totalCheckedCount =
+    checkedItems.length + (toPresetTarget ? checkedRegexes.length : 0);
 
-  const listHtml =
-    visibleItems.length === 0
-      ? `<div class="st-ps-empty">
+  const promptRowsHtml = visibleItems
+    .map((item) => {
+      const isChecked = state.selectedPresetItemIds.has(item.identifier);
+      const isExpanded = state.expandedPresetPreviewIds.has(item.identifier);
+      const posMeta =
+        item.injectionPosition === 1 ? `@D${item.injectionDepth}` : '相对';
+      const matchedRx =
+        toPresetTarget && !item.isPureMarker
+          ? findMatchingRegexesForPromptItem(item, allSourceRegexes)
+          : [];
+
+      return `
+        <div class="st-ps-row ${isChecked ? 'is-checked' : ''} ${item.isPureMarker ? 'is-marker' : ''}" data-preset-item-id="${escapeAttr(item.identifier)}">
+          <div class="st-ps-row-head" data-action="${item.isPureMarker ? '' : 'toggle-preset-item'}" data-item-id="${escapeAttr(item.identifier)}">
+            <input type="checkbox" class="st-ps-cb" ${isChecked ? 'checked' : ''} ${item.isPureMarker ? 'disabled' : ''} tabindex="-1" />
+            <span class="st-ps-row-title" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
+            ${
+              matchedRx.length > 0
+                ? `<span class="st-ps-rx-tag is-link" title="自动匹配到关联正则：${escapeAttr(matchedRx.map((r) => r.scriptName).join('、'))}（缝入时可顺带带上）">关联正则(${matchedRx.length})</span>`
+                : ''
+            }
+            <span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>
+            ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : `<span class="st-ps-meta-tag">${escapeHtml(posMeta)}</span>`}
+            ${!item.isPureMarker && !item.enabled ? '<span class="st-ps-meta-tag is-dim">未启用</span>' : ''}
+            ${!item.isPureMarker ? `<span class="st-ps-char-count">${item.charCount}字</span>` : ''}
+            ${
+              item.isPureMarker
+                ? ''
+                : `<div class="st-ps-row-btns">
+                    <button type="button" class="st-ps-icon-act" data-action="toggle-preset-preview" data-item-id="${escapeAttr(item.identifier)}" title="${isExpanded ? '收起内容' : '查看内容'}">
+                      <i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
+                    </button>
+                    <button type="button" class="st-ps-icon-act is-insert" data-action="quick-insert-preset-item" data-item-id="${escapeAttr(item.identifier)}" title="选择位置放进 B">
+                      <i class="fa-solid fa-plus"></i>
+                    </button>
+                  </div>`
+            }
+          </div>
           ${
-            state.presetSourceType === 'external' && extPresets.length === 0
-              ? '点击右上角「+ 本地 JSON」选择预设文件（免导入直接拆解）'
-              : '没有匹配的条目（若写在 Main 或底部指令槽，将筛选切到「含内置非空」）'
+            isExpanded
+              ? `<pre class="st-ps-code-box">${escapeHtml(item.content || '（空）')}</pre>`
+              : ''
           }
-        </div>`
-      : visibleItems
-          .map((item) => {
-            const isChecked = state.selectedPresetItemIds.has(item.identifier);
-            const isExpanded = state.expandedPresetPreviewIds.has(item.identifier);
-            const posMeta =
-              item.injectionPosition === 1 ? `@D${item.injectionDepth}` : '相对';
+        </div>
+      `;
+    })
+    .join('');
 
+  const regexSectionHtml =
+    toPresetTarget && visibleRegexItems.length > 0
+      ? `
+        <div class="st-ps-section-divider">
+          <span>预设绑定正则 (${visibleRegexItems.length})</span>
+          <button type="button" class="st-ps-text-act" data-action="select-all-visible-preset-regex">全选正则</button>
+        </div>
+        ${visibleRegexItems
+          .map((rx) => {
+            const isRxChecked = state.selectedPresetRegexIds.has(rx.id);
+            const isRxExpanded = state.expandedPresetRegexPreviewIds.has(rx.id);
             return `
-              <div class="st-ps-row ${isChecked ? 'is-checked' : ''} ${item.isPureMarker ? 'is-marker' : ''}" data-preset-item-id="${escapeAttr(item.identifier)}">
-                <div class="st-ps-row-head" data-action="${item.isPureMarker ? '' : 'toggle-preset-item'}" data-item-id="${escapeAttr(item.identifier)}">
-                  <input type="checkbox" class="st-ps-cb" ${isChecked ? 'checked' : ''} ${item.isPureMarker ? 'disabled' : ''} tabindex="-1" />
-                  <span class="st-ps-row-title" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
-                  <span class="st-ps-meta-tag">${escapeHtml(item.role)}</span>
-                  ${item.isPureMarker ? '<span class="st-ps-meta-tag">系统槽</span>' : `<span class="st-ps-meta-tag">${escapeHtml(posMeta)}</span>`}
-                  ${!item.isPureMarker && !item.enabled ? '<span class="st-ps-meta-tag is-dim">未启用</span>' : ''}
-                  ${!item.isPureMarker ? `<span class="st-ps-char-count">${item.charCount}字</span>` : ''}
-                  ${
-                    item.isPureMarker
-                      ? ''
-                      : `<div class="st-ps-row-btns">
-                          <button type="button" class="st-ps-icon-act" data-action="toggle-preset-preview" data-item-id="${escapeAttr(item.identifier)}" title="${isExpanded ? '收起内容' : '查看内容'}">
-                            <i class="fa-solid ${isExpanded ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
-                          </button>
-                          <button type="button" class="st-ps-icon-act is-insert" data-action="quick-insert-preset-item" data-item-id="${escapeAttr(item.identifier)}" title="直接插入右侧当前位置">
-                            <i class="fa-solid fa-plus"></i>
-                          </button>
-                        </div>`
-                  }
+              <div class="st-ps-row ${isRxChecked ? 'is-checked' : ''}" data-preset-regex-id="${escapeAttr(rx.id)}">
+                <div class="st-ps-row-head" data-action="toggle-preset-regex" data-regex-id="${escapeAttr(rx.id)}">
+                  <input type="checkbox" class="st-ps-cb" ${isRxChecked ? 'checked' : ''} tabindex="-1" />
+                  <span class="st-ps-rx-tag">正则</span>
+                  <span class="st-ps-row-title" title="${escapeAttr(rx.scriptName)}">${escapeHtml(rx.scriptName)}</span>
+                  <span class="st-ps-meta-tag">${escapeHtml(rx.scopeLabel)}</span>
+                  ${!rx.enabled ? '<span class="st-ps-meta-tag is-dim">未启用</span>' : ''}
+                  <div class="st-ps-row-btns">
+                    <button type="button" class="st-ps-icon-act" data-action="toggle-preset-regex-preview" data-regex-id="${escapeAttr(rx.id)}" title="${isRxExpanded ? '收起正则详情' : '查看查找与替换表达式'}">
+                      <i class="fa-solid ${isRxExpanded ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
+                    </button>
+                    <button type="button" class="st-ps-icon-act is-insert" data-action="quick-insert-preset-regex" data-regex-id="${escapeAttr(rx.id)}" title="直接把此条预设正则缝进 B">
+                      <i class="fa-solid fa-plus"></i>
+                    </button>
+                  </div>
                 </div>
                 ${
-                  isExpanded
-                    ? `<pre class="st-ps-code-box">${escapeHtml(item.content || '（空）')}</pre>`
+                  isRxExpanded
+                    ? `<div class="st-ps-detail-box">
+                        <div class="st-ps-detail-keys">查找正则：<code>${escapeHtml(rx.findRegex || '（空）')}</code></div>
+                        <pre class="st-ps-code-box">替换为：${escapeHtml(rx.replaceString || '（空 / 隐藏匹配内容）')}</pre>
+                      </div>`
                     : ''
                 }
               </div>
             `;
           })
-          .join('');
+          .join('')}
+      `
+      : '';
+
+  const listHtml =
+    visibleItems.length === 0 && (!toPresetTarget || visibleRegexItems.length === 0)
+      ? `<div class="st-ps-empty">
+          ${
+            state.presetSourceType === 'external' && extPresets.length === 0
+              ? '点击「从A」或「+ 本地 JSON」可免导入打开预设 JSON 或独立正则 JSON 文件'
+              : state.presetSourceFilter === 'regex_only'
+                ? '当前源预设未内嵌预设正则（可点「从A」底部打开独立下载的正则 JSON 文件直接缝入）'
+                : '没有匹配的条目（若写在 Main 或底部指令槽，将筛选切到「含内置非空」）'
+          }
+        </div>`
+      : `${promptRowsHtml}${regexSectionHtml}`;
 
   return `
     <div class="st-ps-pane">
@@ -3418,17 +3936,23 @@ function renderPresetSourcePaneHtml() {
         </div>
 
         <div class="st-ps-bar-row st-ps-nowrap-row">
-          <input type="search" class="text_pole st-ps-search" placeholder="搜索 A 的条目…" value="${escapeAttr(state.presetSourceSearch)}" data-input="preset-source-search" />
-          <select class="text_pole st-ps-ed-select" data-change="preset-filter-select" title="筛选条目类型">
-            <option value="custom" ${state.presetSourceFilter === 'custom' ? 'selected' : ''}>仅自定义</option>
+          <input type="search" class="text_pole st-ps-search" placeholder="搜索 A 的条目或预设正则…" value="${escapeAttr(state.presetSourceSearch)}" data-input="preset-source-search" />
+          <select class="text_pole st-ps-ed-select" data-change="preset-filter-select" title="筛选条目与预设正则">
+            <option value="custom" ${state.presetSourceFilter === 'custom' ? 'selected' : ''}>自定义+正则</option>
+            ${
+              toPresetTarget
+                ? `<option value="regex_only" ${state.presetSourceFilter === 'regex_only' ? 'selected' : ''}>只看正则 (${allSourceRegexes.length})</option>
+                   <option value="prompt_only" ${state.presetSourceFilter === 'prompt_only' ? 'selected' : ''}>只看提示词</option>`
+                : ''
+            }
             <option value="with_builtin" ${state.presetSourceFilter === 'with_builtin' ? 'selected' : ''}>含内置非空</option>
             <option value="enabled" ${state.presetSourceFilter === 'enabled' ? 'selected' : ''}>仅已启用</option>
             <option value="all" ${state.presetSourceFilter === 'all' ? 'selected' : ''}>全部条目</option>
           </select>
           <button type="button" class="st-ps-text-act" data-action="select-all-visible-preset">全选</button>
           ${
-            checkedItems.length > 0
-              ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="open-insert-pos-picker" title="点击选择放进 B 的哪个位置">放进 B (${checkedItems.length})</button>
+            totalCheckedCount > 0
+              ? `<button type="button" class="st-ps-beam-btn is-primary" data-action="open-insert-pos-picker" title="把已选条目与预设正则放进 B">放进 B (${totalCheckedCount})</button>
                  <button type="button" class="st-ps-text-act" data-action="clear-selected-preset">清空</button>`
               : ''
           }
@@ -3547,40 +4071,42 @@ function renderWorldbookSourcePaneHtml() {
 function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
   resetPresetDraftFromHost(false);
   const draft = state.presetDraft;
-  const pendingLeftCount = fromWorldbookConvert
+  const pendingLeftPromptCount = fromWorldbookConvert
     ? getCheckedWorldbookEntriesInOrder().length
     : getCheckedPresetModulesInOrder().length;
-
-  const targetOptions = state.hostPresetNames
-    .map(
-      (n) =>
-        `<option value="${escapeAttr(n)}" ${n === state.presetTargetName ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' [当前]' : ''}</option>`
-    )
-    .join('');
+  const pendingLeftRegexCount = fromWorldbookConvert
+    ? 0
+    : getCheckedPresetRegexesInOrder().length;
+  const pendingLeftCount = pendingLeftPromptCount + pendingLeftRegexCount;
 
   const orderedItems = draft
     ? extractPresetInspectItems(draft.data).filter((x) => x.inOrder)
     : [];
-
-  const anchorOptions = [
-    `<option value="__TOP__" ${state.presetAnchorTargetId === '__TOP__' ? 'selected' : ''}>[列表最顶部]</option>`,
-    ...orderedItems.map(
-      (item, idx) =>
-        `<option value="${escapeAttr(item.identifier)}" ${item.identifier === state.presetAnchorTargetId ? 'selected' : ''}>${idx + 1}. ${escapeHtml(item.slotLabel || item.name)}</option>`
-    ),
-    `<option value="__BOTTOM__" ${state.presetAnchorTargetId === '__BOTTOM__' ? 'selected' : ''}>[列表最末尾]</option>`,
-  ].join('');
+  const targetRegexes = draft ? extractPresetRegexInspectItems(draft.data) : [];
 
   const batches = getPresetBatches(state.presetTargetName);
   const stagedGroups = getStagedPresetSourceGroups();
-  const stagedCount = draft ? draft.stagedMeta.size : 0;
-  const totalUnsewBadgeCount = stagedCount + batches.reduce((acc, b) => acc + (b.itemIds?.length || 0), 0);
+  const stagedCount = draft
+    ? draft.stagedMeta.size + (draft.stagedRegexMeta?.size || 0)
+    : 0;
+  const totalUnsewBadgeCount =
+    stagedCount +
+    batches.reduce(
+      (acc, b) => acc + (b.itemIds?.length || 0) + (b.regexIds?.length || 0),
+      0
+    );
 
   const savedBatchByItemId = new Map();
+  const savedBatchByRegexId = new Map();
   for (const b of batches) {
     for (const id of b.itemIds || []) {
       if (!savedBatchByItemId.has(id)) {
         savedBatchByItemId.set(id, b);
+      }
+    }
+    for (const rxId of b.regexIds || []) {
+      if (!savedBatchByRegexId.has(rxId)) {
+        savedBatchByRegexId.set(rxId, b);
       }
     }
   }
@@ -3588,7 +4114,7 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
   const historyDrawerHtml = state.presetShowHistoryDrawer
     ? `<div class="st-ps-drawer-box">
         <div class="st-ps-drawer-head">
-          <span>拆回管理（支持拆回本次新放入条目与历史缝合批次）</span>
+          <span>拆回管理（支持拆回本次新放入条目/正则与历史缝合批次）</span>
           <div style="display:inline-flex;align-items:center;gap:6px;">
             ${
               stagedCount > 0
@@ -3602,7 +4128,7 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
         </div>
         ${
           stagedGroups.length === 0 && batches.length === 0
-            ? '<div class="st-ps-muted">当前预设暂无新放入条目或历史缝合批次（从 A 放入条目后可在此一键拆回）</div>'
+            ? '<div class="st-ps-muted">当前预设暂无新放入条目或历史缝合批次（从 A 放入条目或正则后可在此一键拆回）</div>'
             : [
                 ...stagedGroups.map(
                   (g) => `
@@ -3610,7 +4136,7 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
                 <div class="st-ps-history-meta">
                   <span class="st-ps-staged-tag">本次新放入</span>
                   <b>${escapeHtml(g.sourceName)}</b>
-                  <span class="st-ps-meta-tag">${g.itemIds.length}项</span>
+                  <span class="st-ps-meta-tag">${g.items.length}项</span>
                   <div class="st-ps-muted st-ps-ellipsis">${escapeHtml(g.items.map((x) => x.name).join(' / '))}</div>
                 </div>
                 <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="unstitch-staged-preset-source" data-source-name="${escapeAttr(g.sourceName)}">拆回</button>
@@ -3622,7 +4148,7 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
                 <div class="st-ps-history-meta">
                   <span class="st-ps-meta-tag">已保存批次</span>
                   <b>${escapeHtml(b.sourceName)}</b>
-                  <span class="st-ps-meta-tag">${(b.itemIds || []).length}项</span>
+                  <span class="st-ps-meta-tag">${(b.itemIds?.length || 0) + (b.regexIds?.length || 0)}项</span>
                   <span class="st-ps-muted">${escapeHtml(formatShortTime(b.stitchedAt))}</span>
                   <div class="st-ps-muted st-ps-ellipsis">${escapeHtml((b.itemNames || []).join(' / '))}</div>
                 </div>
@@ -3740,6 +4266,63 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
 
     if (state.presetAnchorTargetId === '__BOTTOM__') {
       listRowsHtml += renderAnchorLine('列表最末尾');
+    }
+
+    if (targetRegexes.length > 0) {
+      listRowsHtml += `
+        <div class="st-ps-section-divider">
+          <span>预设绑定正则 (${targetRegexes.length})</span>
+        </div>
+      `;
+      targetRegexes.forEach((rx, rIdx) => {
+        const isRxStaged = Boolean(draft.stagedRegexMeta?.has(rx.id));
+        const isRxJustInserted = state.justInsertedRegexIds.has(rx.id);
+        const rxStagedInfo = draft.stagedRegexMeta?.get(rx.id);
+        const savedRxBatch = !isRxStaged ? savedBatchByRegexId.get(rx.id) : null;
+        const isRxExpanded = state.expandedTargetRegexIds.has(rx.id);
+
+        listRowsHtml += `
+          <div class="st-ps-row st-ps-target-row ${isRxStaged ? 'is-staged' : ''} ${isRxJustInserted ? 'is-just-inserted' : ''}"
+               data-target-regex-id="${escapeAttr(rx.id)}">
+            <div class="st-ps-row-head" data-action="toggle-target-regex-expand" data-regex-id="${escapeAttr(rx.id)}">
+              <span class="st-ps-idx">R${rIdx + 1}</span>
+              <input type="checkbox" class="st-ps-cb" ${rx.enabled ? 'checked' : ''} data-action="toggle-target-regex-enable" data-regex-id="${escapeAttr(rx.id)}" title="启用/禁用此条预设正则" />
+              <span class="st-ps-rx-tag">正则</span>
+              <span class="st-ps-row-title" title="${escapeAttr(rx.scriptName)}">${escapeHtml(rx.scriptName)}</span>
+              <span class="st-ps-meta-tag">${escapeHtml(rx.scopeLabel)}</span>
+              ${
+                isRxStaged
+                  ? `<span class="st-ps-staged-tag" title="来自：${escapeAttr(rxStagedInfo?.sourceName || '')}">新插入</span>
+                     <button type="button" class="st-ps-inline-unsew-btn" data-action="delete-draft-preset-regex" data-regex-id="${escapeAttr(rx.id)}" title="从 B 中拆回此条正则">拆回</button>`
+                  : savedRxBatch
+                    ? `<button type="button" class="st-ps-inline-unsew-btn" data-action="unstitch-preset-batch" data-batch-id="${escapeAttr(savedRxBatch.batchId)}" title="来自「${escapeAttr(savedRxBatch.sourceName)}」，点击整批拆回">拆回</button>`
+                    : ''
+              }
+              <div class="st-ps-row-btns">
+                <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-regex" data-dir="up" data-regex-id="${escapeAttr(rx.id)}" title="上移"><i class="fa-solid fa-arrow-up"></i></button>
+                <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-regex" data-dir="down" data-regex-id="${escapeAttr(rx.id)}" title="下移"><i class="fa-solid fa-arrow-down"></i></button>
+                <button type="button" class="st-ps-icon-act" data-action="toggle-target-regex-expand" data-regex-id="${escapeAttr(rx.id)}" title="展开微调正则"><i class="fa-solid ${isRxExpanded ? 'fa-chevron-up' : 'fa-pen-to-square'}"></i></button>
+                ${
+                  isRxStaged || savedRxBatch
+                    ? ''
+                    : `<button type="button" class="st-ps-icon-act is-del" data-action="delete-draft-preset-regex" data-regex-id="${escapeAttr(rx.id)}" title="移除此条预设正则"><i class="fa-solid fa-xmark"></i></button>`
+                }
+              </div>
+            </div>
+            ${
+              isRxExpanded
+                ? `<div class="st-ps-inline-editor">
+                    <div class="st-ps-editor-row">
+                      <input type="text" class="text_pole st-ps-ed-title" placeholder="正则名称" value="${escapeAttr(rx.scriptName)}" data-input="edit-draft-regex-name" data-regex-id="${escapeAttr(rx.id)}" />
+                      <input type="text" class="text_pole st-ps-ed-title" placeholder="查找正则 (如 /<thinking>[\\s\\S]*?<\\/thinking>/g)" value="${escapeAttr(rx.findRegex)}" data-input="edit-draft-regex-find" data-regex-id="${escapeAttr(rx.id)}" />
+                    </div>
+                    <textarea class="text_pole st-ps-ed-textarea" rows="3" placeholder="替换为（留空表示隐藏/删除匹配内容）" data-input="edit-draft-regex-replace" data-regex-id="${escapeAttr(rx.id)}">${escapeHtml(rx.replaceString)}</textarea>
+                  </div>`
+                : ''
+            }
+          </div>
+        `;
+      });
     }
   }
 
@@ -4152,7 +4735,8 @@ function renderWorkbenchModal() {
   syncDefaultSelections();
 
   const activeSelectedCount = isUsingPresetSource()
-    ? getCheckedPresetModulesInOrder().length
+    ? getCheckedPresetModulesInOrder().length +
+      (isUsingPresetTarget() ? getCheckedPresetRegexesInOrder().length : 0)
     : getCheckedWorldbookEntriesInOrder().length;
 
   let leftHtml = '';
@@ -4187,7 +4771,8 @@ function renderWorkbenchModal() {
       : '';
 
   const draftDirtyCount = isUsingPresetTarget()
-    ? state.presetDraft?.stagedMeta?.size || 0
+    ? (state.presetDraft?.stagedMeta?.size || 0) +
+      (state.presetDraft?.stagedRegexMeta?.size || 0)
     : state.wbDraft?.stagedMeta?.size || 0;
 
   const usingPresetSrc = isUsingPresetSource();
@@ -4365,25 +4950,41 @@ function stageCheckedItemsIntoTargetPreset({ fromWorldbook = false } = {}) {
       })
     : getCheckedPresetModulesInOrder();
 
-  if (modules.length === 0) return 0;
+  const checkedRegexes = fromWorldbook ? [] : getCheckedPresetRegexesInOrder();
+  if (modules.length === 0 && checkedRegexes.length === 0) return 0;
 
   const sourceTitle = fromWorldbook
     ? getActiveWorldbookSourceTitle() || '世界书互转'
     : getActivePresetSourceTitle() || '外部预设';
 
-  const created = insertModulesIntoPresetDraft(modules, {
-    sourceName: sourceTitle,
-    sourceKind: fromWorldbook ? 'worldbook_convert' : 'preset',
-  });
+  const created =
+    modules.length > 0
+      ? insertModulesIntoPresetDraft(modules, {
+          sourceName: sourceTitle,
+          sourceKind: fromWorldbook ? 'worldbook_convert' : 'preset',
+        })
+      : [];
+
+  const createdRx =
+    checkedRegexes.length > 0
+      ? insertRegexScriptsIntoPresetDraft(checkedRegexes, {
+          sourceName: sourceTitle,
+          sourceKind: 'preset_regex',
+        })
+      : [];
 
   state.justInsertedPresetIds = new Set(created);
-  state.pendingScrollToInserted = created.length > 0;
+  state.justInsertedRegexIds = new Set(createdRx);
+  state.pendingScrollToInserted = created.length + createdRx.length > 0;
   state.mobilePane = 'right';
 
   if (fromWorldbook) state.selectedWbItemUids.clear();
-  else state.selectedPresetItemIds.clear();
+  else {
+    state.selectedPresetItemIds.clear();
+    state.selectedPresetRegexIds.clear();
+  }
 
-  return created.length;
+  return created.length + createdRx.length;
 }
 
 function stageCheckedItemsIntoTargetWb({ fromPreset = false } = {}) {
@@ -4424,9 +5025,34 @@ function stageCheckedItemsIntoTargetWb({ fromPreset = false } = {}) {
 function openOrExecuteInsertPositionPicker(pendingSpec) {
   state.insertPickerPending = pendingSpec;
   const pendingItems = getPendingItemsForInsertPicker();
+  const checkedRegexes =
+    isUsingPresetSource() && isUsingPresetTarget() && pendingSpec?.mode === 'checked'
+      ? getCheckedPresetRegexesInOrder()
+      : [];
+
+  // 若用户仅勾选了预设正则（未勾选提示词条目），无需询问提示词插入顺序，直接缝入 B 的预设正则区并自动定位
+  if (pendingItems.length === 0 && checkedRegexes.length > 0) {
+    state.insertPickerPending = null;
+    const sourceTitle = getActivePresetSourceTitle() || '外部预设';
+    const createdRx = insertRegexScriptsIntoPresetDraft(checkedRegexes, {
+      sourceName: sourceTitle,
+      sourceKind: 'preset_regex',
+    });
+    state.selectedPresetRegexIds.clear();
+    state.justInsertedPresetIds.clear();
+    state.justInsertedRegexIds = new Set(createdRx);
+    state.mobilePane = 'right';
+    state.pendingScrollToInserted = createdRx.length > 0;
+    renderWorkbenchModal();
+    if (createdRx.length > 0) {
+      notifyToast('success', `已将 ${createdRx.length} 条预设正则放进 B`);
+    }
+    return;
+  }
+
   if (pendingItems.length === 0) {
     state.insertPickerPending = null;
-    notifyToast('warning', '请先勾选要放进 B 的条目');
+    notifyToast('warning', '请先勾选要放进 B 的条目或预设正则');
     return;
   }
 
@@ -4444,6 +5070,7 @@ function openOrExecuteInsertPositionPicker(pendingSpec) {
 
   state.insertPickerOpen = true;
   state.insertPickerSearch = '';
+  state.insertPickerIncludeMatchedRegexes = true;
   renderWorkbenchModal();
   const modal = document.getElementById('st_ps_workbench_modal');
   const searchInput = modal?.querySelector('[data-input="insert-pos-picker-search"]');
@@ -4464,6 +5091,7 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
   const pendingMode = state.insertPickerPending?.mode || 'checked';
   let posDesc = '';
   let insertedCount = 0;
+  let insertedRegexCount = 0;
 
   if (usingPresetTgt) {
     resetPresetDraftFromHost(false);
@@ -4497,6 +5125,21 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
     });
     insertedCount = createdIds.length;
     state.justInsertedPresetIds = new Set(createdIds);
+
+    // 若勾选了「顺带缝入关联/已选正则」，把匹配的预设正则一并缝进目标预设 B
+    const companionRegexes = state.insertPickerIncludeMatchedRegexes
+      ? getPendingCompanionRegexesForInsertPicker(pendingItems)
+      : [];
+    if (companionRegexes.length > 0) {
+      const createdRxIds = insertRegexScriptsIntoPresetDraft(companionRegexes, {
+        sourceName: sourceTitle,
+        sourceKind: 'preset_regex',
+      });
+      insertedRegexCount = createdRxIds.length;
+      state.justInsertedRegexIds = new Set(createdRxIds);
+    } else {
+      state.justInsertedRegexIds.clear();
+    }
   } else {
     resetWbDraftFromHost(false);
     const orderedBefore = state.wbDraft
@@ -4544,8 +5187,14 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
   }
 
   if (pendingMode === 'checked') {
-    if (usingPresetSrc) state.selectedPresetItemIds.clear();
-    else state.selectedWbItemUids.clear();
+    if (usingPresetSrc) {
+      state.selectedPresetItemIds.clear();
+      if (state.insertPickerIncludeMatchedRegexes) {
+        state.selectedPresetRegexIds.clear();
+      }
+    } else {
+      state.selectedWbItemUids.clear();
+    }
   } else if (pendingMode === 'single') {
     if (usingPresetSrc && state.insertPickerPending?.itemId) {
       state.selectedPresetItemIds.delete(state.insertPickerPending.itemId);
@@ -4557,11 +5206,12 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
   state.insertPickerOpen = false;
   state.insertPickerPending = null;
   state.mobilePane = 'right';
-  state.pendingScrollToInserted = insertedCount > 0;
+  state.pendingScrollToInserted = insertedCount + insertedRegexCount > 0;
   renderWorkbenchModal();
 
-  if (insertedCount > 0) {
-    notifyToast('success', `已放进 B：${posDesc}（共 ${insertedCount} 项）`);
+  if (insertedCount > 0 || insertedRegexCount > 0) {
+    const rxSuffix = insertedRegexCount > 0 ? `，并顺带缝入 ${insertedRegexCount} 条预设正则` : '';
+    notifyToast('success', `已放进 B：${posDesc}（共 ${insertedCount} 项${rxSuffix}）`);
   }
 }
 
@@ -4591,6 +5241,15 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
 
   merged.prompts = finalPrompts;
   merged.prompt_order = deepClone(draft.data?.prompt_order || merged.prompt_order);
+  merged.extensions = {
+    ...(merged.extensions || {}),
+    ...(draft.data?.extensions || {}),
+    regex_scripts: deepClone(
+      draft.data?.extensions?.regex_scripts ||
+        merged.extensions?.regex_scripts ||
+        []
+    ),
+  };
   return ensureValidOpenAiPresetStructure(merged);
 }
 
@@ -4671,11 +5330,15 @@ async function commitPresetDraftSave({
       switchActive: state.presetSwitchActiveAfterSave,
     });
 
-    if (state.presetDraft.stagedMeta.size > 0) {
+    if (
+      state.presetDraft.stagedMeta.size > 0 ||
+      (state.presetDraft.stagedRegexMeta && state.presetDraft.stagedRegexMeta.size > 0)
+    ) {
       commitStagedPresetLedgerBatches({
         basePresetName: prevBaseName,
         savedPresetName: savedName,
         stagedMeta: state.presetDraft.stagedMeta,
+        stagedRegexMeta: state.presetDraft.stagedRegexMeta,
         finalPresetData: finalPayload,
       });
     }
@@ -4683,6 +5346,7 @@ async function commitPresetDraftSave({
     state.presetTargetName = savedName;
     state.presetNewNameDirty = false;
     state.justInsertedPresetIds.clear();
+    state.justInsertedRegexIds.clear();
     resetPresetDraftFromHost(true);
     notifyToast(
       'success',
@@ -4763,25 +5427,36 @@ async function handleUnstitchPresetBatch(batchId) {
   const curPreset = readHostOpenAiPreset(targetName) || state.presetDraft?.data;
   if (!curPreset) return;
 
-  const { nextPreset, removedCount } = unstitchBatchFromPresetData(curPreset, batch.itemIds);
+  const { nextPreset, removedCount } = unstitchBatchFromPresetData(
+    curPreset,
+    batch.itemIds,
+    batch.regexIds || []
+  );
   try {
     const isActive = getActiveOpenAiPresetName() === targetName;
     await saveHostOpenAiPreset(targetName, nextPreset, { switchActive: isActive });
     state.loadedHostPresets.set(targetName, deepClone(nextPreset));
     removePresetBatchRecord(targetName, batchId);
 
-    // 同步从当前草稿移除该批次条目，同时保留当前未保存的其它新插入条目
+    // 同步从当前草稿移除该批次条目与预设正则，同时保留当前未保存的其它新插入条目
     if (state.presetDraft && state.presetDraft.baseName === targetName) {
       for (const id of batch.itemIds || []) {
         deletePresetDraftEntry(id);
         state.justInsertedPresetIds.delete(id);
       }
-      state.presetDraft.dirty = state.presetDraft.stagedMeta.size > 0;
+      for (const rxId of batch.regexIds || []) {
+        deletePresetDraftRegex(rxId);
+        state.justInsertedRegexIds.delete(rxId);
+      }
+      state.presetDraft.dirty =
+        state.presetDraft.stagedMeta.size > 0 ||
+        (state.presetDraft.stagedRegexMeta?.size || 0) > 0;
     } else {
       resetPresetDraftFromHost(true);
     }
 
-    notifyToast('success', `已从「${targetName}」拆回 ${removedCount || batch.itemIds.length} 个条目`);
+    const totalBatchItems = (batch.itemIds?.length || 0) + (batch.regexIds?.length || 0);
+    notifyToast('success', `已从「${targetName}」拆回 ${removedCount || totalBatchItems} 项`);
     renderWorkbenchModal();
   } catch (err) {
     notifyToast('error', `拆回失败：${err?.message || err}`);
@@ -4990,6 +5665,18 @@ function bindModalDelegatedEvents(modal) {
       renderWorkbenchModal();
       return;
     }
+    if (action === 'toggle-preset-regex-preview') {
+      ev.stopPropagation();
+      const rxId = actionEl.getAttribute('data-regex-id');
+      if (!rxId) return;
+      if (state.expandedPresetRegexPreviewIds.has(rxId)) {
+        state.expandedPresetRegexPreviewIds.delete(rxId);
+      } else {
+        state.expandedPresetRegexPreviewIds.add(rxId);
+      }
+      renderWorkbenchModal();
+      return;
+    }
     if (action === 'toggle-wb-preview') {
       ev.stopPropagation();
       const uid = Number(actionEl.getAttribute('data-uid'));
@@ -5006,6 +5693,27 @@ function bindModalDelegatedEvents(modal) {
       openOrExecuteInsertPositionPicker({ mode: 'single', itemId: id });
       return;
     }
+    if (action === 'quick-insert-preset-regex') {
+      ev.stopPropagation();
+      const rxId = actionEl.getAttribute('data-regex-id');
+      if (!rxId) return;
+      const allRx = extractPresetRegexInspectItems(getActivePresetSourceData());
+      const found = allRx.find((r) => r.id === rxId);
+      if (!found) return;
+      const sourceTitle = getActivePresetSourceTitle() || '外部预设';
+      const createdRx = insertRegexScriptsIntoPresetDraft([found], {
+        sourceName: sourceTitle,
+        sourceKind: 'preset_regex',
+      });
+      state.selectedPresetRegexIds.delete(rxId);
+      state.justInsertedPresetIds.clear();
+      state.justInsertedRegexIds = new Set(createdRx);
+      state.mobilePane = 'right';
+      state.pendingScrollToInserted = createdRx.length > 0;
+      renderWorkbenchModal();
+      notifyToast('success', `已将预设正则「${found.scriptName}」放进 B`);
+      return;
+    }
     if (action === 'quick-insert-wb-item') {
       ev.stopPropagation();
       const uid = Number(actionEl.getAttribute('data-uid'));
@@ -5015,6 +5723,25 @@ function bindModalDelegatedEvents(modal) {
     }
 
     // 左侧多选勾选（含 Shift 连选）
+    if (action === 'toggle-preset-regex') {
+      if (ev.target.closest('.st-ps-row-btns')) return;
+      const rxId = actionEl.getAttribute('data-regex-id');
+      if (!rxId) return;
+      if (state.selectedPresetRegexIds.has(rxId)) {
+        state.selectedPresetRegexIds.delete(rxId);
+      } else {
+        state.selectedPresetRegexIds.add(rxId);
+      }
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'select-all-visible-preset-regex') {
+      for (const rx of getFilteredPresetSourceRegexItems()) {
+        state.selectedPresetRegexIds.add(rx.id);
+      }
+      renderWorkbenchModal();
+      return;
+    }
     if (action === 'toggle-preset-item') {
       if (ev.target.closest('.st-ps-row-btns')) return;
       const id = actionEl.getAttribute('data-item-id');
@@ -5071,11 +5798,17 @@ function bindModalDelegatedEvents(modal) {
       for (const item of getFilteredPresetSourceItems()) {
         if (!item.isPureMarker) state.selectedPresetItemIds.add(item.identifier);
       }
+      if (isUsingPresetTarget()) {
+        for (const rx of getFilteredPresetSourceRegexItems()) {
+          state.selectedPresetRegexIds.add(rx.id);
+        }
+      }
       renderWorkbenchModal();
       return;
     }
     if (action === 'clear-selected-preset') {
       state.selectedPresetItemIds.clear();
+      state.selectedPresetRegexIds.clear();
       renderWorkbenchModal();
       return;
     }
@@ -5218,7 +5951,10 @@ function bindModalDelegatedEvents(modal) {
       deletePresetDraftEntry(id);
       state.justInsertedPresetIds.delete(id);
       if (state.presetDraft) {
-        state.presetDraft.dirty = state.presetDraft.stagedMeta.size > 0 || state.presetDraft.dirty;
+        state.presetDraft.dirty =
+          state.presetDraft.stagedMeta.size > 0 ||
+          (state.presetDraft.stagedRegexMeta?.size || 0) > 0 ||
+          state.presetDraft.dirty;
       }
       if (wasStaged) {
         notifyToast('info', `已从 B 拆回「${wasStaged.name || id}」`);
@@ -5226,15 +5962,62 @@ function bindModalDelegatedEvents(modal) {
       renderWorkbenchModal();
       return;
     }
+    if (action === 'move-draft-preset-regex') {
+      ev.stopPropagation();
+      stepMovePresetDraftRegex(
+        actionEl.getAttribute('data-regex-id'),
+        actionEl.getAttribute('data-dir')
+      );
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'toggle-target-regex-enable') {
+      ev.stopPropagation();
+      togglePresetDraftRegexEnabled(actionEl.getAttribute('data-regex-id'));
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'toggle-target-regex-expand') {
+      if (
+        ev.target.closest('.st-ps-cb') ||
+        ev.target.closest('.st-ps-inline-unsew-btn') ||
+        (ev.target.closest('.st-ps-row-btns') && !actionEl.classList.contains('st-ps-icon-act'))
+      ) {
+        return;
+      }
+      ev.stopPropagation();
+      const rxId = actionEl.getAttribute('data-regex-id');
+      if (!rxId) return;
+      if (state.expandedTargetRegexIds.has(rxId)) state.expandedTargetRegexIds.delete(rxId);
+      else state.expandedTargetRegexIds.add(rxId);
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'delete-draft-preset-regex') {
+      ev.stopPropagation();
+      const rxId = actionEl.getAttribute('data-regex-id');
+      const wasStaged = state.presetDraft?.stagedRegexMeta?.get(rxId);
+      deletePresetDraftRegex(rxId);
+      if (wasStaged) {
+        notifyToast('info', `已从 B 拆回预设正则「${wasStaged.name || rxId}」`);
+      }
+      renderWorkbenchModal();
+      return;
+    }
     if (action === 'unstitch-all-staged-preset') {
       ev.stopPropagation();
       const ids = [...(state.presetDraft?.stagedMeta?.keys() || [])];
+      const rxIds = [...(state.presetDraft?.stagedRegexMeta?.keys() || [])];
       for (const id of ids) {
         deletePresetDraftEntry(id);
         state.justInsertedPresetIds.delete(id);
       }
+      for (const rxId of rxIds) {
+        deletePresetDraftRegex(rxId);
+        state.justInsertedRegexIds.delete(rxId);
+      }
       if (state.presetDraft) state.presetDraft.dirty = false;
-      notifyToast('success', `已全部拆回本次新放入的 ${ids.length} 个条目`);
+      notifyToast('success', `已全部拆回本次新放入的 ${ids.length + rxIds.length} 项`);
       renderWorkbenchModal();
       return;
     }
@@ -5242,22 +6025,33 @@ function bindModalDelegatedEvents(modal) {
       ev.stopPropagation();
       const srcName = actionEl.getAttribute('data-source-name') || '';
       const ids = [];
+      const rxIds = [];
       for (const [id, meta] of state.presetDraft?.stagedMeta?.entries() || []) {
         if (String(meta?.sourceName || '') === srcName) ids.push(id);
+      }
+      for (const [rxId, meta] of state.presetDraft?.stagedRegexMeta?.entries() || []) {
+        if (String(meta?.sourceName || '') === srcName) rxIds.push(rxId);
       }
       for (const id of ids) {
         deletePresetDraftEntry(id);
         state.justInsertedPresetIds.delete(id);
       }
-      if (state.presetDraft) {
-        state.presetDraft.dirty = state.presetDraft.stagedMeta.size > 0;
+      for (const rxId of rxIds) {
+        deletePresetDraftRegex(rxId);
+        state.justInsertedRegexIds.delete(rxId);
       }
-      notifyToast('success', `已从 B 拆回来自「${srcName}」的 ${ids.length} 个条目`);
+      if (state.presetDraft) {
+        state.presetDraft.dirty =
+          state.presetDraft.stagedMeta.size > 0 ||
+          (state.presetDraft.stagedRegexMeta?.size || 0) > 0;
+      }
+      notifyToast('success', `已从 B 拆回来自「${srcName}」的 ${ids.length + rxIds.length} 项`);
       renderWorkbenchModal();
       return;
     }
     if (action === 'reset-preset-draft') {
       state.justInsertedPresetIds.clear();
+      state.justInsertedRegexIds.clear();
       resetPresetDraftFromHost(true);
       renderWorkbenchModal();
       return;
@@ -5662,6 +6456,8 @@ function bindModalDelegatedEvents(modal) {
         state.presetDraft.dirty = true;
         renderWorkbenchModal();
       }
+    } else if (changeKey === 'toggle-insert-picker-include-regexes') {
+      state.insertPickerIncludeMatchedRegexes = Boolean(target.checked);
     } else if (changeKey === 'edit-draft-wb-pos') {
       const u = Number(target.getAttribute('data-uid'));
       const e = state.wbDraft?.data?.entries?.[String(u)];
@@ -5757,6 +6553,33 @@ function bindModalDelegatedEvents(modal) {
       const p = state.presetDraft?.data?.prompts?.find((x) => x.identifier === id);
       if (p) {
         p.content = target.value;
+        state.presetDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-regex-name') {
+      const rxId = target.getAttribute('data-regex-id');
+      const rx = state.presetDraft?.data?.extensions?.regex_scripts?.find(
+        (x) => String(x?.id || '') === rxId
+      );
+      if (rx) {
+        rx.scriptName = target.value;
+        state.presetDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-regex-find') {
+      const rxId = target.getAttribute('data-regex-id');
+      const rx = state.presetDraft?.data?.extensions?.regex_scripts?.find(
+        (x) => String(x?.id || '') === rxId
+      );
+      if (rx) {
+        rx.findRegex = target.value;
+        state.presetDraft.dirty = true;
+      }
+    } else if (inputKey === 'edit-draft-regex-replace') {
+      const rxId = target.getAttribute('data-regex-id');
+      const rx = state.presetDraft?.data?.extensions?.regex_scripts?.find(
+        (x) => String(x?.id || '') === rxId
+      );
+      if (rx) {
+        rx.replaceString = target.value;
         state.presetDraft.dirty = true;
       }
     } else if (inputKey === 'edit-draft-wb-comment') {
