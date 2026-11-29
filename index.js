@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.2.2';
+const CURRENT_EXT_VERSION = '1.2.3';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -2906,11 +2906,15 @@ function renderResourcePickerPopoverHtml() {
       <div class="st-ps-picker-popover" data-stop-picker-close="1">
         <div class="st-ps-picker-head">
           <span class="st-ps-picker-title">
-            ${isSource ? '选择来源 A（要拆哪个预设或世界书）' : '选择目标 B（要缝进哪个预设或世界书）'}
+            ${isSource ? '选择来源 A' : '选择目标 B'}
           </span>
-          <div style="display:inline-flex;align-items:center;gap:10px;">
-            <button type="button" class="st-ps-link-btn" data-action="refresh-host-lists" title="重新读取酒馆预设与世界书列表">刷新列表</button>
-            <button type="button" class="st-ps-link-btn" data-action="close-resource-picker">关闭</button>
+          <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+            <button type="button" class="st-ps-icon-act" data-action="refresh-host-lists" title="刷新酒馆预设与世界书列表">
+              <i class="fa-solid fa-rotate"></i>
+            </button>
+            <button type="button" class="st-ps-icon-act" data-action="close-resource-picker" title="关闭">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
           </div>
         </div>
 
