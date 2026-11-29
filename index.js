@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.2.5';
+const CURRENT_EXT_VERSION = '1.2.6';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -423,6 +423,68 @@ function getActiveOpenAiPresetName() {
   } catch (_e) {
     return '';
   }
+}
+
+/**
+ * 读取酒馆面板内当前激活预设的内存实时状态（含未点保存的条目开关、正文修改与采样参数）
+ */
+function readLivePanelOpenAiPresetIfActive(name) {
+  const target = String(name || '').trim();
+  if (!target) return null;
+  const activeName = getActiveOpenAiPresetName();
+  if (!activeName || activeName.toLowerCase() !== target.toLowerCase()) {
+    return null;
+  }
+
+  const pm = getOpenAiPresetManager();
+  if (pm && typeof pm.getPresetSettings === 'function') {
+    try {
+      const liveSettings = pm.getPresetSettings(activeName);
+      if (
+        liveSettings &&
+        typeof liveSettings === 'object' &&
+        !Array.isArray(liveSettings) &&
+        Array.isArray(liveSettings.prompts) &&
+        liveSettings.prompts.length > 0
+      ) {
+        return ensureValidOpenAiPresetStructure(deepClone(liveSettings));
+      }
+    } catch (err) {
+      console.warn(`[${MODULE_ID}] pm.getPresetSettings 读取异常:`, err);
+    }
+  }
+
+  try {
+    const ctx = getContext();
+    const liveOai = ctx.chatCompletionSettings;
+    if (
+      liveOai &&
+      typeof liveOai === 'object' &&
+      !Array.isArray(liveOai) &&
+      Array.isArray(liveOai.prompts) &&
+      liveOai.prompts.length > 0
+    ) {
+      const baseStored = state.loadedHostPresets.get(target) || {};
+      return ensureValidOpenAiPresetStructure(
+        deepClone({
+          ...baseStored,
+          ...liveOai,
+        })
+      );
+    }
+  } catch (_e) {}
+
+  return null;
+}
+
+function syncLiveActivePresetFromHostPanel() {
+  const activeName = getActiveOpenAiPresetName();
+  if (!activeName) return null;
+  const live = readLivePanelOpenAiPresetIfActive(activeName);
+  if (live) {
+    state.loadedHostPresets.set(activeName, deepClone(live));
+  }
+  return live;
 }
 
 function refreshHostPresetNames() {
@@ -1126,6 +1188,7 @@ function resetPresetDraftFromHost(force = false) {
   const normalized = ensureValidOpenAiPresetStructure(deepClone(hostData));
   state.presetDraft = {
     baseName: targetName,
+    baseSnapshot: deepClone(normalized),
     data: normalized,
     stagedMeta: new Map(),
     dirty: false,
@@ -2539,6 +2602,7 @@ function getActiveWorldbookSourceTitle() {
 }
 
 async function ensureActiveResourcesHydrated() {
+  syncLiveActivePresetFromHostPanel();
   await fetchHostWorldbookListFromApi();
   syncDefaultSelections();
 
@@ -4501,6 +4565,62 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
   }
 }
 
+function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
+  if (!latestBase) {
+    return ensureValidOpenAiPresetStructure(deepClone(draft.data));
+  }
+  const merged = ensureValidOpenAiPresetStructure(deepClone(latestBase));
+  const snapPromptsMap = new Map(
+    (draft.baseSnapshot?.prompts || []).map((p) => [String(p?.identifier || ''), p])
+  );
+  const livePromptsMap = new Map(
+    (merged.prompts || []).map((p) => [String(p?.identifier || ''), p])
+  );
+
+  // 若用户在酒馆面板刚改过原预设某条目且未在缝合台改过它，则保留面板最新值；新缝入或缝合台改过的条目保持草稿值
+  const finalPrompts = (draft.data?.prompts || []).map((dp) => {
+    const id = String(dp?.identifier || '');
+    if (draft.stagedMeta?.has(id)) return deepClone(dp);
+    const snapP = snapPromptsMap.get(id);
+    const liveP = livePromptsMap.get(id);
+    if (snapP && liveP && JSON.stringify(dp) === JSON.stringify(snapP)) {
+      return deepClone(liveP);
+    }
+    return deepClone(dp);
+  });
+
+  merged.prompts = finalPrompts;
+  merged.prompt_order = deepClone(draft.data?.prompt_order || merged.prompt_order);
+  return ensureValidOpenAiPresetStructure(merged);
+}
+
+async function flushAndSaveBasePresetBeforeStitch(basePresetName, draft) {
+  const cleanTarget = String(basePresetName || '').trim();
+  if (!cleanTarget) return null;
+
+  const activeName = getActiveOpenAiPresetName();
+  const isCurrentActive =
+    Boolean(activeName) && activeName.toLowerCase() === cleanTarget.toLowerCase();
+
+  syncLiveActivePresetFromHostPanel();
+
+  const livePanelPreset = readLivePanelOpenAiPresetIfActive(cleanTarget);
+  const baseToSave =
+    livePanelPreset ||
+    draft?.baseSnapshot ||
+    readHostOpenAiPreset(cleanTarget) ||
+    null;
+
+  if (!baseToSave) return null;
+
+  // 在缝合条目保存之前，先把正在被缝合的原预设（含酒馆面板内未落盘的最新改动）同步保存一遍
+  await saveHostOpenAiPreset(cleanTarget, baseToSave, {
+    switchActive: isCurrentActive,
+  });
+
+  return deepClone(baseToSave);
+}
+
 async function commitPresetDraftSave({
   fromWorldbook = false,
   downloadOnly = false,
@@ -4520,21 +4640,33 @@ async function commitPresetDraftSave({
   }
 
   const saveMode = explicitSaveMode || state.presetSaveMode || 'overwrite';
+  const prevBaseName = state.presetTargetName;
   const desiredName =
     saveMode === 'save_as'
-      ? sanitizeFileStem(state.presetNewName, `${state.presetTargetName}_缝合`)
-      : state.presetTargetName;
-
-  const finalPayload = ensureValidOpenAiPresetStructure(deepClone(state.presetDraft.data));
+      ? sanitizeFileStem(state.presetNewName, `${prevBaseName}_缝合`)
+      : prevBaseName;
 
   if (downloadOnly) {
-    downloadJsonFile(`${desiredName}.json`, finalPayload);
+    const liveBase = readLivePanelOpenAiPresetIfActive(prevBaseName) || state.presetDraft.baseSnapshot;
+    const exportPayload = mergeStitchedDraftOntoLatestBase(liveBase, state.presetDraft);
+    downloadJsonFile(`${desiredName}.json`, exportPayload);
     renderWorkbenchModal();
     return;
   }
 
   try {
-    const prevBaseName = state.presetTargetName;
+    // 1) 在写入缝合条目保存之前，先同步保存一遍正在被缝合的原预设 B
+    const latestSavedBase = await flushAndSaveBasePresetBeforeStitch(
+      prevBaseName,
+      state.presetDraft
+    );
+
+    // 2) 将缝合条目与顺序合并到刚同步保存的最新底板上，再保存最终缝合结果
+    const finalPayload = mergeStitchedDraftOntoLatestBase(
+      latestSavedBase,
+      state.presetDraft
+    );
+
     const savedName = await saveHostOpenAiPreset(desiredName, finalPayload, {
       switchActive: state.presetSwitchActiveAfterSave,
     });
@@ -4555,8 +4687,8 @@ async function commitPresetDraftSave({
     notifyToast(
       'success',
       saveMode === 'save_as'
-        ? `已另存为新预设「${savedName}」`
-        : `已保存到预设「${savedName}」（可随时在上方点「拆回」撤回）`
+        ? `已先同步保存原预设「${prevBaseName}」，并另存为「${savedName}」`
+        : `已先同步保存「${savedName}」最新状态，并写入缝合条目`
     );
     renderWorkbenchModal();
   } catch (err) {
