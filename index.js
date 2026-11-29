@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.1.2';
+const CURRENT_EXT_VERSION = '1.2.0';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -2630,72 +2630,108 @@ function formatShortTime(isoStr) {
  * 干净原生酒馆风格 UI 渲染层（去 Emoji、全高左右条目对照、任意条目前后插入线）
  * ========================================================================== */
 
-function buildUnifiedPresetSourceOptionsHtml() {
+function applySourceTargetDomainPair(srcDomain, tgtDomain) {
+  if (srcDomain === 'preset' && tgtDomain === 'preset') {
+    state.mode = 'preset';
+  } else if (srcDomain === 'worldbook' && tgtDomain === 'worldbook') {
+    state.mode = 'worldbook';
+  } else if (srcDomain === 'preset' && tgtDomain === 'worldbook') {
+    state.mode = 'convert';
+    state.convertDir = 'preset_to_wb';
+  } else {
+    state.mode = 'convert';
+    state.convertDir = 'wb_to_preset';
+  }
+}
+
+function buildUnifiedAnySourceOptionsHtml() {
+  const usingPresetSrc = isUsingPresetSource();
   const extPresets = getExternalPresets();
-  const extOptions = extPresets
-    .map(
-      (f) =>
-        `<option value="ext::${escapeAttr(f.id)}" ${state.presetSourceType === 'external' && f.id === state.presetSourceKey ? 'selected' : ''}>[本地] ${escapeHtml(f.sourceTitle)}</option>`
-    )
+  const extWbs = getExternalWorldbooks();
+  const activePreset = getActiveOpenAiPresetName();
+
+  const hostPresetOpts = state.hostPresetNames
+    .map((n) => {
+      const isSel =
+        usingPresetSrc && state.presetSourceType === 'host' && n === state.presetSourceKey;
+      return `<option value="preset_host::${escapeAttr(n)}" ${isSel ? 'selected' : ''}>[预设] ${escapeHtml(n)}${n === activePreset ? ' · 当前' : ''}</option>`;
+    })
     .join('');
 
-  const hostOptions = state.hostPresetNames
-    .map(
-      (n) =>
-        `<option value="host::${escapeAttr(n)}" ${state.presetSourceType === 'host' && n === state.presetSourceKey ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' · 当前' : ''}</option>`
-    )
+  const hostWbOpts = state.hostWorldbookNames
+    .map((n) => {
+      const isSel = !usingPresetSrc && state.wbSourceType === 'host' && n === state.wbSourceKey;
+      return `<option value="wb_host::${escapeAttr(n)}" ${isSel ? 'selected' : ''}>[世界书] ${escapeHtml(n)}</option>`;
+    })
     .join('');
+
+  const extOpts = [
+    ...extPresets.map((f) => {
+      const isSel =
+        usingPresetSrc && state.presetSourceType === 'external' && f.id === state.presetSourceKey;
+      return `<option value="preset_ext::${escapeAttr(f.id)}" ${isSel ? 'selected' : ''}>[本地预设] ${escapeHtml(f.sourceTitle)}</option>`;
+    }),
+    ...extWbs.map((f) => {
+      const isSel =
+        !usingPresetSrc && state.wbSourceType === 'external' && f.id === state.wbSourceKey;
+      return `<option value="wb_ext::${escapeAttr(f.id)}" ${isSel ? 'selected' : ''}>[本地世界书] ${escapeHtml(f.sourceTitle)}</option>`;
+    }),
+  ].join('');
 
   return (
-    (hostOptions
-      ? `<optgroup label="酒馆内已安装预设（可直接互缝）">${hostOptions}</optgroup>`
-      : '<option value="">暂无酒馆内预设</option>') +
-    (extOptions ? `<optgroup label="本地打开的 JSON（免导入）">${extOptions}</optgroup>` : '')
+    (extOpts ? `<optgroup label="本地打开的文件（免导入）">${extOpts}</optgroup>` : '') +
+    (hostPresetOpts
+      ? `<optgroup label="酒馆内已安装预设">${hostPresetOpts}</optgroup>`
+      : '') +
+    (hostWbOpts
+      ? `<optgroup label="酒馆内已安装世界书">${hostWbOpts}</optgroup>`
+      : '') +
+    (!hostPresetOpts && !hostWbOpts && !extOpts
+      ? '<option value="">暂无可用预设或世界书</option>'
+      : '')
   );
+}
+
+function buildUnifiedAnyTargetOptionsHtml() {
+  const usingPresetTgt = isUsingPresetTarget();
+  const activePreset = getActiveOpenAiPresetName();
+  const isBlankWb = !usingPresetTgt && state.wbTargetName === '__NEW_BLANK__';
+
+  const hostPresetOpts = state.hostPresetNames
+    .map((n) => {
+      const isSel = usingPresetTgt && n === state.presetTargetName;
+      return `<option value="preset_target::${escapeAttr(n)}" ${isSel ? 'selected' : ''}>[预设] ${escapeHtml(n)}${n === activePreset ? ' [当前]' : ''}</option>`;
+    })
+    .join('');
+
+  const hostWbOpts = [
+    ...state.hostWorldbookNames.map((n) => {
+      const isSel = !usingPresetTgt && n === state.wbTargetName;
+      return `<option value="wb_target::${escapeAttr(n)}" ${isSel ? 'selected' : ''}>[世界书] ${escapeHtml(n)}</option>`;
+    }),
+    `<option value="wb_target::__NEW_BLANK__" ${isBlankWb ? 'selected' : ''}>[世界书] + 新建空白世界书</option>`,
+  ].join('');
+
+  return (
+    (hostPresetOpts ? `<optgroup label="缝入酒馆内预设">${hostPresetOpts}</optgroup>` : '') +
+    `<optgroup label="缝入酒馆内世界书">${hostWbOpts}</optgroup>`
+  );
+}
+
+function buildUnifiedPresetSourceOptionsHtml() {
+  return buildUnifiedAnySourceOptionsHtml();
 }
 
 function buildUnifiedWbSourceOptionsHtml() {
-  const extWbs = getExternalWorldbooks();
-  const extOptions = extWbs
-    .map(
-      (f) =>
-        `<option value="ext::${escapeAttr(f.id)}" ${state.wbSourceType === 'external' && f.id === state.wbSourceKey ? 'selected' : ''}>[本地] ${escapeHtml(f.sourceTitle)}</option>`
-    )
-    .join('');
-
-  const hostOptions = state.hostWorldbookNames
-    .map(
-      (n) =>
-        `<option value="host::${escapeAttr(n)}" ${state.wbSourceType === 'host' && n === state.wbSourceKey ? 'selected' : ''}>${escapeHtml(n)}</option>`
-    )
-    .join('');
-
-  return (
-    (hostOptions
-      ? `<optgroup label="酒馆内已安装世界书（可直接互缝）">${hostOptions}</optgroup>`
-      : '<option value="">暂无酒馆内世界书</option>') +
-    (extOptions ? `<optgroup label="本地打开的 JSON / 角色卡（免导入）">${extOptions}</optgroup>` : '')
-  );
+  return buildUnifiedAnySourceOptionsHtml();
 }
 
 function buildPresetTargetOptionsHtml() {
-  return state.hostPresetNames
-    .map(
-      (n) =>
-        `<option value="${escapeAttr(n)}" ${n === state.presetTargetName ? 'selected' : ''}>${escapeHtml(n)}${n === getActiveOpenAiPresetName() ? ' [当前]' : ''}</option>`
-    )
-    .join('');
+  return buildUnifiedAnyTargetOptionsHtml();
 }
 
 function buildWbTargetOptionsHtml() {
-  const isBlankBase = state.wbTargetName === '__NEW_BLANK__';
-  return [
-    ...state.hostWorldbookNames.map(
-      (n) =>
-        `<option value="${escapeAttr(n)}" ${n === state.wbTargetName ? 'selected' : ''}>${escapeHtml(n)}</option>`
-    ),
-    `<option value="__NEW_BLANK__" ${isBlankBase ? 'selected' : ''}>[+ 新建空白世界书]</option>`,
-  ].join('');
+  return buildUnifiedAnyTargetOptionsHtml();
 }
 
 function renderPresetSourcePaneHtml() {
@@ -2758,7 +2794,7 @@ function renderPresetSourcePaneHtml() {
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row st-ps-desktop-only-row">
           <span class="st-ps-pair-tag">从 A</span>
-          <select class="text_pole st-ps-select" data-change="unified-preset-source-select" title="选择来源预设 A（酒馆内预设或本地 JSON）">
+          <select class="text_pole st-ps-select" data-change="unified-any-source-select" title="选择来源 A（酒馆内预设、世界书或本地 JSON）">
             ${combinedSourceOptions}
           </select>
           <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="preset">
@@ -2864,7 +2900,7 @@ function renderWorldbookSourcePaneHtml() {
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row st-ps-desktop-only-row">
           <span class="st-ps-pair-tag">从 A</span>
-          <select class="text_pole st-ps-select" data-change="unified-wb-source-select" title="选择来源世界书 A（酒馆内世界书或本地 JSON）">
+          <select class="text_pole st-ps-select" data-change="unified-any-source-select" title="选择来源 A（酒馆内预设、世界书或本地 JSON）">
             ${combinedSourceOptions}
           </select>
           <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="worldbook">
@@ -3064,8 +3100,8 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row">
           <span class="st-ps-pair-tag is-target st-ps-desktop-only-inline">放进 B</span>
-          <select class="text_pole st-ps-select st-ps-desktop-only-inline" data-change="preset-target-select" title="选择目标底板预设 B">
-            ${targetOptions}
+          <select class="text_pole st-ps-select st-ps-desktop-only-inline" data-change="unified-any-target-select" title="选择目标 B（酒馆内预设或世界书）">
+            ${buildUnifiedAnyTargetOptionsHtml()}
           </select>
           <span class="st-ps-mobile-target-hint">目标 B：<b>${escapeHtml(state.presetTargetName || '未选')}</b></span>
           <button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer" title="按来源批次拆回">
@@ -3300,8 +3336,8 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row">
           <span class="st-ps-pair-tag is-target st-ps-desktop-only-inline">放进 B</span>
-          <select class="text_pole st-ps-select st-ps-desktop-only-inline" data-change="wb-target-select" title="选择目标世界书 B">
-            ${targetOptions}
+          <select class="text_pole st-ps-select st-ps-desktop-only-inline" data-change="unified-any-target-select" title="选择目标 B（酒馆内预设或世界书）">
+            ${buildUnifiedAnyTargetOptionsHtml()}
           </select>
           <span class="st-ps-mobile-target-hint">目标 B：<b>${escapeHtml(isBlankBase ? '新建空白世界书' : state.wbTargetName)}</b></span>
           ${
@@ -3440,12 +3476,9 @@ function renderWorkbenchModal() {
 
   const usingPresetSrc = isUsingPresetSource();
   const usingPresetTgt = isUsingPresetTarget();
-  const mobileSourceOptionsHtml = usingPresetSrc
-    ? buildUnifiedPresetSourceOptionsHtml()
-    : buildUnifiedWbSourceOptionsHtml();
-  const mobileTargetOptionsHtml = usingPresetTgt
-    ? buildPresetTargetOptionsHtml()
-    : buildWbTargetOptionsHtml();
+  const anySourceOptionsHtml = buildUnifiedAnySourceOptionsHtml();
+  const anyTargetOptionsHtml = buildUnifiedAnyTargetOptionsHtml();
+  const autoFlowLabel = `${usingPresetSrc ? '预设' : '世界书'} → ${usingPresetTgt ? '预设' : '世界书'}`;
 
   modal.innerHTML = `
     <div class="st-ps-backdrop" data-action="backdrop-close">
@@ -3455,15 +3488,22 @@ function renderWorkbenchModal() {
             <i class="fa-solid fa-scissors"></i>
             <span>预设与世界书缝合管理</span>
             <span class="st-ps-ver">v${CURRENT_EXT_VERSION}</span>
+            <span class="st-ps-auto-mode-badge">${escapeHtml(autoFlowLabel)}</span>
           </div>
 
-          <div class="st-ps-header-center">
-            <div class="st-ps-nav" role="tablist">
-              <button type="button" role="tab" class="st-ps-nav-btn ${state.mode === 'preset' ? 'is-active' : ''}" data-action="switch-mode" data-mode="preset">缝预设</button>
-              <button type="button" role="tab" class="st-ps-nav-btn ${state.mode === 'worldbook' ? 'is-active' : ''}" data-action="switch-mode" data-mode="worldbook">缝世界书</button>
-              <button type="button" role="tab" class="st-ps-nav-btn ${state.mode === 'convert' && state.convertDir === 'preset_to_wb' ? 'is-active' : ''}" data-action="switch-mode" data-mode="convert" data-dir="preset_to_wb">预设 → 世界书</button>
-              <button type="button" role="tab" class="st-ps-nav-btn ${state.mode === 'convert' && state.convertDir === 'wb_to_preset' ? 'is-active' : ''}" data-action="switch-mode" data-mode="convert" data-dir="wb_to_preset">世界书 → 预设</button>
-            </div>
+          <div class="st-ps-mobile-pair-bar">
+            <span class="st-ps-pair-tag">从A</span>
+            <select class="text_pole st-ps-select" data-change="unified-any-source-select" title="选择来源 A（酒馆内预设、世界书或本地 JSON）">
+              ${anySourceOptionsHtml}
+            </select>
+            <span class="st-ps-pair-arrow">→</span>
+            <span class="st-ps-pair-tag is-target">进B</span>
+            <select class="text_pole st-ps-select" data-change="unified-any-target-select" title="选择目标 B（酒馆内预设或世界书）">
+              ${anyTargetOptionsHtml}
+            </select>
+            <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-pair-file-btn" data-action="open-external-json" data-expect="${usingPresetSrc ? 'preset' : 'worldbook'}" title="打开本地 JSON / 角色卡">
+              <i class="fa-solid fa-folder-open"></i>
+            </button>
           </div>
 
           <div class="st-ps-header-right">
@@ -3477,21 +3517,6 @@ function renderWorkbenchModal() {
         </div>
 
         ${updateBannerHtml}
-
-        <div class="st-ps-mobile-pair-bar">
-          <span class="st-ps-pair-tag">从A</span>
-          <select class="text_pole st-ps-select" data-change="${usingPresetSrc ? 'unified-preset-source-select' : 'unified-wb-source-select'}" title="选择来源 A（酒馆内或本地 JSON）">
-            ${mobileSourceOptionsHtml}
-          </select>
-          <span class="st-ps-pair-arrow">→</span>
-          <span class="st-ps-pair-tag is-target">进B</span>
-          <select class="text_pole st-ps-select" data-change="${usingPresetTgt ? 'preset-target-select' : 'wb-target-select'}" title="选择目标 B">
-            ${mobileTargetOptionsHtml}
-          </select>
-          <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-pair-file-btn" data-action="open-external-json" data-expect="${usingPresetSrc ? 'preset' : 'worldbook'}" title="打开本地 JSON / 角色卡">
-            <i class="fa-solid fa-folder-open"></i>
-          </button>
-        </div>
 
         <div class="st-ps-mobile-tabs">
           <button type="button" class="st-ps-mob-tab ${state.mobilePane === 'left' ? 'is-active' : ''}" data-action="set-mobile-pane" data-pane="left">
@@ -3588,20 +3613,17 @@ async function handleExternalJsonFilesSelected(fileList, expectedKind) {
 
   if (okCount === 0) return;
 
+  const curTgtDomain = isUsingPresetTarget() ? 'preset' : 'worldbook';
   if (loadedPresetId && (expectedKind === 'preset' || !loadedWbId)) {
     state.presetSourceType = 'external';
     state.presetSourceKey = loadedPresetId;
     state.selectedPresetItemIds.clear();
-    if (state.mode === 'worldbook') {
-      state.mode = 'preset';
-    }
+    applySourceTargetDomainPair('preset', curTgtDomain);
   } else if (loadedWbId) {
     state.wbSourceType = 'external';
     state.wbSourceKey = loadedWbId;
     state.selectedWbItemUids.clear();
-    if (state.mode === 'preset') {
-      state.mode = 'worldbook';
-    }
+    applySourceTargetDomainPair('worldbook', curTgtDomain);
   }
 
   await ensureActiveResourcesHydrated();
@@ -4427,7 +4449,51 @@ function bindModalDelegatedEvents(modal) {
     const changeKey = target.getAttribute('data-change');
     if (!changeKey) return;
 
-    if (changeKey === 'unified-preset-source-select') {
+    if (changeKey === 'unified-any-source-select') {
+      const val = String(target.value || '');
+      const curTgtDomain = isUsingPresetTarget() ? 'preset' : 'worldbook';
+      if (val.startsWith('preset_ext::')) {
+        state.presetSourceType = 'external';
+        state.presetSourceKey = val.slice('preset_ext::'.length);
+        state.selectedPresetItemIds.clear();
+        applySourceTargetDomainPair('preset', curTgtDomain);
+      } else if (val.startsWith('preset_host::')) {
+        state.presetSourceType = 'host';
+        state.presetSourceKey = val.slice('preset_host::'.length);
+        state.selectedPresetItemIds.clear();
+        applySourceTargetDomainPair('preset', curTgtDomain);
+      } else if (val.startsWith('wb_ext::')) {
+        state.wbSourceType = 'external';
+        state.wbSourceKey = val.slice('wb_ext::'.length);
+        state.selectedWbItemUids.clear();
+        applySourceTargetDomainPair('worldbook', curTgtDomain);
+      } else if (val.startsWith('wb_host::')) {
+        state.wbSourceType = 'host';
+        state.wbSourceKey = val.slice('wb_host::'.length);
+        state.selectedWbItemUids.clear();
+        applySourceTargetDomainPair('worldbook', curTgtDomain);
+      }
+      await ensureActiveResourcesHydrated();
+      renderWorkbenchModal();
+    } else if (changeKey === 'unified-any-target-select') {
+      const val = String(target.value || '');
+      const curSrcDomain = isUsingPresetSource() ? 'preset' : 'worldbook';
+      if (val.startsWith('preset_target::')) {
+        state.presetTargetName = val.slice('preset_target::'.length);
+        state.presetNewNameDirty = false;
+        applySourceTargetDomainPair(curSrcDomain, 'preset');
+        await ensureActiveResourcesHydrated();
+        resetPresetDraftFromHost(true);
+      } else if (val.startsWith('wb_target::')) {
+        state.wbTargetName = val.slice('wb_target::'.length);
+        state.wbNewNameDirty = false;
+        if (state.wbTargetName === '__NEW_BLANK__') state.wbSaveMode = 'save_as';
+        applySourceTargetDomainPair(curSrcDomain, 'worldbook');
+        await ensureActiveResourcesHydrated();
+        resetWbDraftFromHost(true);
+      }
+      renderWorkbenchModal();
+    } else if (changeKey === 'unified-preset-source-select') {
       const val = String(target.value || '');
       if (val.startsWith('ext::')) {
         state.presetSourceType = 'external';
