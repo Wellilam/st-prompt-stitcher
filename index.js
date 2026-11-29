@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.2.4';
+const CURRENT_EXT_VERSION = '1.2.5';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -3728,18 +3728,30 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
 
       <div class="st-ps-footer">
         <div class="st-ps-footer-single">
-          <select class="text_pole st-ps-ed-select" data-change="preset-save-mode-select" title="保存方式">
-            <option value="save_as" ${state.presetSaveMode === 'save_as' ? 'selected' : ''}>另存新预设</option>
-            <option value="overwrite" ${state.presetSaveMode === 'overwrite' ? 'selected' : ''}>覆盖原预设</option>
-          </select>
-          ${
-            state.presetSaveMode === 'save_as'
-              ? `<input type="text" class="text_pole st-ps-save-input" value="${escapeAttr(state.presetNewName)}" placeholder="输入新预设名称…" data-input="preset-new-name" />`
-              : `<span class="st-ps-muted st-ps-ellipsis" style="flex:1;">覆盖：${escapeHtml(state.presetTargetName)}</span>`
-          }
-          <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="${fromWorldbookConvert ? 'download-wb-to-preset' : 'download-stitched-preset'}" ${!draft ? 'disabled' : ''} title="仅导出 JSON 文件">导出</button>
-          <button type="button" class="menu_button interactable st-ps-btn-accent st-ps-save-btn" data-action="${fromWorldbookConvert ? 'execute-wb-to-preset' : 'execute-preset-stitch'}" ${!canSave ? 'disabled' : ''}>
-            <span>${state.presetSaveMode === 'save_as' ? '另存预设' : '保存'}</span>
+          <input type="text"
+                 class="text_pole st-ps-save-input"
+                 value="${escapeAttr(state.presetNewName)}"
+                 placeholder="另存新预设名称…"
+                 title="点「另存」时使用的新预设名称；点「保存」则直接存入当前目标 B"
+                 data-input="preset-new-name" />
+          <button type="button"
+                  class="menu_button interactable st-ps-compact-btn"
+                  data-action="${fromWorldbookConvert ? 'download-wb-to-preset' : 'download-stitched-preset'}"
+                  ${!draft ? 'disabled' : ''}
+                  title="仅导出 JSON 文件">导出</button>
+          <button type="button"
+                  class="menu_button interactable st-ps-compact-btn st-ps-saveas-btn"
+                  data-action="${fromWorldbookConvert ? 'execute-wb-to-preset' : 'execute-preset-stitch'}"
+                  data-save-mode="save_as"
+                  ${!canSave ? 'disabled' : ''}
+                  title="按左侧输入框名称另存为新预设（不改动原预设 B）">另存</button>
+          <button type="button"
+                  class="menu_button interactable st-ps-btn-accent st-ps-save-btn"
+                  data-action="${fromWorldbookConvert ? 'execute-wb-to-preset' : 'execute-preset-stitch'}"
+                  data-save-mode="overwrite"
+                  ${!canSave ? 'disabled' : ''}
+                  title="直接保存到当前目标预设 B（${escapeAttr(state.presetTargetName)}）">
+            <span>保存</span>
           </button>
         </div>
       </div>
@@ -4030,18 +4042,33 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
 
       <div class="st-ps-footer">
         <div class="st-ps-footer-single">
-          <select class="text_pole st-ps-ed-select" data-change="wb-save-mode-select" ${isBlankBase ? 'disabled' : ''}>
-            <option value="save_as" ${state.wbSaveMode === 'save_as' || isBlankBase ? 'selected' : ''}>另存新世界书</option>
-            <option value="overwrite" ${state.wbSaveMode === 'overwrite' && !isBlankBase ? 'selected' : ''}>覆盖原世界书</option>
-          </select>
+          <input type="text"
+                 class="text_pole st-ps-save-input"
+                 value="${escapeAttr(state.wbNewName)}"
+                 placeholder="${isBlankBase ? '输入新建世界书名…' : '另存新世界书名…'}"
+                 title="${isBlankBase ? '新建世界书名称' : '点「另存」时使用的新世界书名称；点「保存」则直接存入当前目标 B'}"
+                 data-input="wb-new-name" />
+          <button type="button"
+                  class="menu_button interactable st-ps-compact-btn"
+                  data-action="${fromPresetConvert ? 'download-preset-to-wb' : 'download-stitched-wb'}"
+                  ${!draft ? 'disabled' : ''}>导出</button>
           ${
-            state.wbSaveMode === 'save_as' || isBlankBase
-              ? `<input type="text" class="text_pole st-ps-save-input" value="${escapeAttr(state.wbNewName)}" placeholder="输入新世界书名…" data-input="wb-new-name" />`
-              : `<span class="st-ps-muted st-ps-ellipsis" style="flex:1;">覆盖：${escapeHtml(state.wbTargetName)}</span>`
+            isBlankBase
+              ? ''
+              : `<button type="button"
+                        class="menu_button interactable st-ps-compact-btn st-ps-saveas-btn"
+                        data-action="${fromPresetConvert ? 'execute-preset-to-wb' : 'execute-wb-stitch'}"
+                        data-save-mode="save_as"
+                        ${!canSave ? 'disabled' : ''}
+                        title="按左侧输入框名称另存为新世界书（不改动原世界书 B）">另存</button>`
           }
-          <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="${fromPresetConvert ? 'download-preset-to-wb' : 'download-stitched-wb'}" ${!draft ? 'disabled' : ''}>导出</button>
-          <button type="button" class="menu_button interactable st-ps-btn-accent st-ps-save-btn" data-action="${fromPresetConvert ? 'execute-preset-to-wb' : 'execute-wb-stitch'}" ${!canSave ? 'disabled' : ''}>
-            <span>${state.wbSaveMode === 'save_as' || isBlankBase ? '另存世界书' : '保存'}</span>
+          <button type="button"
+                  class="menu_button interactable st-ps-btn-accent st-ps-save-btn"
+                  data-action="${fromPresetConvert ? 'execute-preset-to-wb' : 'execute-wb-stitch'}"
+                  data-save-mode="${isBlankBase ? 'save_as' : 'overwrite'}"
+                  ${!canSave ? 'disabled' : ''}
+                  title="${isBlankBase ? '保存新建世界书' : `直接保存到当前目标世界书 B（${escapeAttr(state.wbTargetName)}）`}">
+            <span>${isBlankBase ? '保存新世界书' : '保存'}</span>
           </button>
         </div>
       </div>
@@ -4474,7 +4501,11 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
   }
 }
 
-async function commitPresetDraftSave({ fromWorldbook = false, downloadOnly = false } = {}) {
+async function commitPresetDraftSave({
+  fromWorldbook = false,
+  downloadOnly = false,
+  explicitSaveMode = '',
+} = {}) {
   resetPresetDraftFromHost(false);
   if (!state.presetDraft) {
     notifyToast('error', '未找到可用的目标预设底板');
@@ -4488,8 +4519,9 @@ async function commitPresetDraftSave({ fromWorldbook = false, downloadOnly = fal
     return;
   }
 
+  const saveMode = explicitSaveMode || state.presetSaveMode || 'overwrite';
   const desiredName =
-    state.presetSaveMode === 'save_as'
+    saveMode === 'save_as'
       ? sanitizeFileStem(state.presetNewName, `${state.presetTargetName}_缝合`)
       : state.presetTargetName;
 
@@ -4499,18 +4531,6 @@ async function commitPresetDraftSave({ fromWorldbook = false, downloadOnly = fal
     downloadJsonFile(`${desiredName}.json`, finalPayload);
     renderWorkbenchModal();
     return;
-  }
-
-  if (state.presetSaveMode === 'overwrite') {
-    const ok = await confirmUserAction(
-      '确认覆盖原预设？',
-      `即将把当前排布直接保存到原预设「<b>${escapeHtml(state.presetTargetName)}</b>」。`,
-      { okText: '确认保存' }
-    );
-    if (!ok) {
-      renderWorkbenchModal();
-      return;
-    }
   }
 
   try {
@@ -4530,15 +4550,25 @@ async function commitPresetDraftSave({ fromWorldbook = false, downloadOnly = fal
 
     state.presetTargetName = savedName;
     state.presetNewNameDirty = false;
+    state.justInsertedPresetIds.clear();
     resetPresetDraftFromHost(true);
-    notifyToast('success', `已保存预设「${savedName}」`);
+    notifyToast(
+      'success',
+      saveMode === 'save_as'
+        ? `已另存为新预设「${savedName}」`
+        : `已保存到预设「${savedName}」（可随时在上方点「拆回」撤回）`
+    );
     renderWorkbenchModal();
   } catch (err) {
     notifyToast('error', `保存预设失败：${err?.message || err}`);
   }
 }
 
-async function commitWbDraftSave({ fromPreset = false, downloadOnly = false } = {}) {
+async function commitWbDraftSave({
+  fromPreset = false,
+  downloadOnly = false,
+  explicitSaveMode = '',
+} = {}) {
   resetWbDraftFromHost(false);
   if (!state.wbDraft) return;
 
@@ -4549,7 +4579,8 @@ async function commitWbDraftSave({ fromPreset = false, downloadOnly = false } = 
   }
 
   const isBlankBase = state.wbTargetName === '__NEW_BLANK__';
-  const saveAs = isBlankBase || state.wbSaveMode === 'save_as';
+  const saveMode = explicitSaveMode || state.wbSaveMode || 'overwrite';
+  const saveAs = isBlankBase || saveMode === 'save_as';
   const desiredName = saveAs
     ? sanitizeFileStem(state.wbNewName, '缝合世界书')
     : state.wbTargetName;
@@ -4561,18 +4592,6 @@ async function commitWbDraftSave({ fromPreset = false, downloadOnly = false } = 
     downloadJsonFile(`${desiredName}.json`, finalWorld);
     renderWorkbenchModal();
     return;
-  }
-
-  if (!saveAs) {
-    const ok = await confirmUserAction(
-      '确认覆盖原世界书？',
-      `即将直接保存修改到世界书「<b>${escapeHtml(state.wbTargetName)}</b>」。`,
-      { okText: '确认保存' }
-    );
-    if (!ok) {
-      renderWorkbenchModal();
-      return;
-    }
   }
 
   try {
@@ -4589,8 +4608,14 @@ async function commitWbDraftSave({ fromPreset = false, downloadOnly = false } = 
 
     state.wbTargetName = savedBookName;
     state.wbNewNameDirty = false;
+    state.justInsertedWbUids.clear();
     resetWbDraftFromHost(true);
-    notifyToast('success', `已保存世界书「${savedBookName}」`);
+    notifyToast(
+      'success',
+      saveAs
+        ? `已另存为新世界书「${savedBookName}」`
+        : `已保存到世界书「${savedBookName}」（可随时在上方点「拆回」撤回）`
+    );
     renderWorkbenchModal();
   } catch (err) {
     notifyToast('error', `保存世界书失败：${err?.message || err}`);
@@ -5225,7 +5250,8 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (action === 'execute-preset-stitch') {
-      await commitPresetDraftSave({ fromWorldbook: false, downloadOnly: false });
+      const explicitSaveMode = actionEl.getAttribute('data-save-mode') || '';
+      await commitPresetDraftSave({ fromWorldbook: false, downloadOnly: false, explicitSaveMode });
       return;
     }
     if (action === 'download-stitched-preset') {
@@ -5233,7 +5259,8 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (action === 'execute-wb-to-preset') {
-      await commitPresetDraftSave({ fromWorldbook: true, downloadOnly: false });
+      const explicitSaveMode = actionEl.getAttribute('data-save-mode') || '';
+      await commitPresetDraftSave({ fromWorldbook: true, downloadOnly: false, explicitSaveMode });
       return;
     }
     if (action === 'download-wb-to-preset') {
@@ -5241,7 +5268,8 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (action === 'execute-wb-stitch') {
-      await commitWbDraftSave({ fromPreset: false, downloadOnly: false });
+      const explicitSaveMode = actionEl.getAttribute('data-save-mode') || '';
+      await commitWbDraftSave({ fromPreset: false, downloadOnly: false, explicitSaveMode });
       return;
     }
     if (action === 'download-stitched-wb') {
@@ -5249,7 +5277,8 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (action === 'execute-preset-to-wb') {
-      await commitWbDraftSave({ fromPreset: true, downloadOnly: false });
+      const explicitSaveMode = actionEl.getAttribute('data-save-mode') || '';
+      await commitWbDraftSave({ fromPreset: true, downloadOnly: false, explicitSaveMode });
       return;
     }
     if (action === 'download-preset-to-wb') {
