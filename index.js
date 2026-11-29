@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.2.0';
+const CURRENT_EXT_VERSION = '1.2.1';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -161,6 +161,11 @@ const state = {
 
   // 拖拽排序临时状态
   dragContext: null, // { kind: 'preset'|'wb', id: string|number }
+
+  // 可搜索、可分类筛选的 A/B 资源选择器弹层状态
+  pickerOpenFor: '', // '' | 'source' | 'target'
+  pickerTab: 'preset', // 'preset' | 'worldbook' | 'external' | 'all'
+  pickerSearch: '',
 
   // 更新检测状态
   updateAvailable: false,
@@ -2718,20 +2723,288 @@ function buildUnifiedAnyTargetOptionsHtml() {
   );
 }
 
-function buildUnifiedPresetSourceOptionsHtml() {
-  return buildUnifiedAnySourceOptionsHtml();
+function getCurrentSourceSummary() {
+  if (isUsingPresetSource()) {
+    if (state.presetSourceType === 'external') {
+      const f = state.externalFiles.get(state.presetSourceKey);
+      return {
+        kindBadge: '本地预设',
+        name: f?.sourceTitle || '未选本地预设',
+        selectedVal: `preset_ext::${state.presetSourceKey}`,
+        defaultTab: 'external',
+      };
+    }
+    return {
+      kindBadge: '预设',
+      name: state.presetSourceKey || '未选预设',
+      selectedVal: `preset_host::${state.presetSourceKey}`,
+      defaultTab: 'preset',
+    };
+  }
+
+  if (state.wbSourceType === 'external') {
+    const f = state.externalFiles.get(state.wbSourceKey);
+    return {
+      kindBadge: '本地世界书',
+      name: f?.sourceTitle || '未选本地世界书',
+      selectedVal: `wb_ext::${state.wbSourceKey}`,
+      defaultTab: 'external',
+    };
+  }
+  return {
+    kindBadge: '世界书',
+    name: state.wbSourceKey || '未选世界书',
+    selectedVal: `wb_host::${state.wbSourceKey}`,
+    defaultTab: 'worldbook',
+  };
 }
 
-function buildUnifiedWbSourceOptionsHtml() {
-  return buildUnifiedAnySourceOptionsHtml();
+function getCurrentTargetSummary() {
+  if (isUsingPresetTarget()) {
+    return {
+      kindBadge: '预设',
+      name: state.presetTargetName || '未选预设',
+      selectedVal: `preset_target::${state.presetTargetName}`,
+      defaultTab: 'preset',
+    };
+  }
+  const isBlank = state.wbTargetName === '__NEW_BLANK__';
+  return {
+    kindBadge: '世界书',
+    name: isBlank ? '+ 新建空白世界书' : state.wbTargetName || '未选世界书',
+    selectedVal: `wb_target::${state.wbTargetName || '__NEW_BLANK__'}`,
+    defaultTab: 'worldbook',
+  };
 }
 
-function buildPresetTargetOptionsHtml() {
-  return buildUnifiedAnyTargetOptionsHtml();
+function renderPickerTriggerHtml(side) {
+  const isSource = side === 'source';
+  const info = isSource ? getCurrentSourceSummary() : getCurrentTargetSummary();
+  const isOpen = state.pickerOpenFor === side;
+  return `
+    <button type="button"
+            class="st-ps-picker-trigger ${isOpen ? 'is-open' : ''}"
+            data-action="toggle-resource-picker"
+            data-side="${side}"
+            title="${isSource ? '点击搜索或按分类筛选来源 A（预设 / 世界书 / 本地文件）' : '点击搜索或按分类筛选目标 B（预设 / 世界书）'}">
+      <span class="st-ps-trig-kind ${isSource ? '' : 'is-target'}">${escapeHtml(info.kindBadge)}</span>
+      <span class="st-ps-trig-name">${escapeHtml(info.name)}</span>
+      <i class="fa-solid ${isOpen ? 'fa-chevron-up' : 'fa-chevron-down'}"></i>
+    </button>
+  `;
 }
 
-function buildWbTargetOptionsHtml() {
-  return buildUnifiedAnyTargetOptionsHtml();
+function renderResourcePickerPopoverHtml() {
+  const side = state.pickerOpenFor;
+  if (side !== 'source' && side !== 'target') return '';
+
+  const isSource = side === 'source';
+  const currentInfo = isSource ? getCurrentSourceSummary() : getCurrentTargetSummary();
+  const activePreset = getActiveOpenAiPresetName();
+  const extPresets = getExternalPresets();
+  const extWbs = getExternalWorldbooks();
+  const q = state.pickerSearch.trim().toLowerCase();
+
+  const presetItems = state.hostPresetNames.map((n) => ({
+    tab: 'preset',
+    kindLabel: '预设',
+    title: n,
+    badge: n === activePreset ? '当前使用' : '',
+    val: isSource ? `preset_host::${n}` : `preset_target::${n}`,
+  }));
+
+  const wbItems = [
+    ...(!isSource
+      ? [
+          {
+            tab: 'worldbook',
+            kindLabel: '新建',
+            title: '+ 新建空白世界书',
+            badge: '空白底板',
+            val: 'wb_target::__NEW_BLANK__',
+          },
+        ]
+      : []),
+    ...state.hostWorldbookNames.map((n) => ({
+      tab: 'worldbook',
+      kindLabel: '世界书',
+      title: n,
+      badge: '',
+      val: isSource ? `wb_host::${n}` : `wb_target::${n}`,
+    })),
+  ];
+
+  const extItems = isSource
+    ? [
+        ...extPresets.map((f) => ({
+          tab: 'external',
+          kindLabel: '本地预设',
+          title: f.sourceTitle,
+          badge: f.fileName || '',
+          val: `preset_ext::${f.id}`,
+        })),
+        ...extWbs.map((f) => ({
+          tab: 'external',
+          kindLabel: '本地世界书',
+          title: f.sourceTitle,
+          badge: f.fileName || '',
+          val: `wb_ext::${f.id}`,
+        })),
+      ]
+    : [];
+
+  const matchQuery = (item) => !q || item.title.toLowerCase().includes(q);
+  const filteredPresets = presetItems.filter(matchQuery);
+  const filteredWbs = wbItems.filter(matchQuery);
+  const filteredExts = extItems.filter(matchQuery);
+
+  let activeTab = state.pickerTab;
+  if (!isSource && activeTab === 'external') activeTab = 'preset';
+
+  let listToShow = [];
+  if (activeTab === 'preset') listToShow = filteredPresets;
+  else if (activeTab === 'worldbook') listToShow = filteredWbs;
+  else if (activeTab === 'external') listToShow = filteredExts;
+  else listToShow = [...filteredPresets, ...filteredWbs, ...filteredExts];
+
+  const rowsHtml =
+    listToShow.length === 0
+      ? `<div class="st-ps-picker-empty">
+          ${
+            activeTab === 'external' && extItems.length === 0
+              ? '尚未打开本地文件，可点击下方按钮免导入打开本地预设 / 世界书 JSON 或角色卡 PNG'
+              : q
+                ? `当前分类下未找到包含「${escapeHtml(state.pickerSearch)}」的项（可切上方「全部」查看）`
+                : '当前分类暂无条目'
+          }
+        </div>`
+      : listToShow
+          .map((item) => {
+            const isSelected = item.val === currentInfo.selectedVal;
+            return `
+              <button type="button"
+                      class="st-ps-picker-item ${isSelected ? 'is-selected' : ''}"
+                      data-action="pick-resource-item"
+                      data-side="${side}"
+                      data-val="${escapeAttr(item.val)}">
+                <span class="st-ps-picker-item-kind ${item.tab === 'worldbook' ? 'is-wb' : item.tab === 'external' ? 'is-ext' : ''}">${escapeHtml(item.kindLabel)}</span>
+                <span class="st-ps-picker-item-title">${escapeHtml(item.title)}</span>
+                ${item.badge ? `<span class="st-ps-meta-tag">${escapeHtml(item.badge)}</span>` : ''}
+                ${isSelected ? '<span class="st-ps-picker-check">✓</span>' : ''}
+              </button>
+            `;
+          })
+          .join('');
+
+  return `
+    <div class="st-ps-picker-backdrop" data-action="close-resource-picker">
+      <div class="st-ps-picker-popover" data-stop-picker-close="1">
+        <div class="st-ps-picker-head">
+          <span class="st-ps-picker-title">
+            ${isSource ? '选择来源 A（要拆哪个预设或世界书）' : '选择目标 B（要缝进哪个预设或世界书）'}
+          </span>
+          <button type="button" class="st-ps-link-btn" data-action="close-resource-picker">关闭</button>
+        </div>
+
+        <div class="st-ps-picker-toolbar">
+          <div class="st-ps-picker-tabs">
+            <button type="button" class="st-ps-picker-tab ${activeTab === 'preset' ? 'is-active' : ''}" data-action="set-picker-tab" data-tab="preset">
+              只看预设 (${filteredPresets.length})
+            </button>
+            <button type="button" class="st-ps-picker-tab ${activeTab === 'worldbook' ? 'is-active' : ''}" data-action="set-picker-tab" data-tab="worldbook">
+              只看世界书 (${filteredWbs.length})
+            </button>
+            ${
+              isSource
+                ? `<button type="button" class="st-ps-picker-tab ${activeTab === 'external' ? 'is-active' : ''}" data-action="set-picker-tab" data-tab="external">
+                    本地文件 (${filteredExts.length})
+                  </button>`
+                : ''
+            }
+            <button type="button" class="st-ps-picker-tab ${activeTab === 'all' ? 'is-active' : ''}" data-action="set-picker-tab" data-tab="all">
+              全部 (${filteredPresets.length + filteredWbs.length + filteredExts.length})
+            </button>
+          </div>
+
+          <input type="search"
+                 class="text_pole st-ps-picker-search"
+                 placeholder="输入名称搜索哪个预设、哪个世界书…"
+                 value="${escapeAttr(state.pickerSearch)}"
+                 data-input="resource-picker-search" />
+        </div>
+
+        <div class="st-ps-picker-list" data-scroll-id="resource-picker-list">
+          ${rowsHtml}
+        </div>
+
+        ${
+          isSource
+            ? `<div class="st-ps-picker-foot">
+                <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="${activeTab === 'worldbook' ? 'worldbook' : 'preset'}">
+                  <i class="fa-solid fa-folder-open"></i>
+                  <span>+ 免导入打开本地 JSON / 角色卡 PNG</span>
+                </button>
+              </div>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+}
+
+async function applyPickedResourceValue(side, val) {
+  const raw = String(val || '');
+  if (!raw) return;
+
+  if (side === 'source') {
+    const curTgtDomain = isUsingPresetTarget() ? 'preset' : 'worldbook';
+    if (raw.startsWith('preset_ext::')) {
+      state.presetSourceType = 'external';
+      state.presetSourceKey = raw.slice('preset_ext::'.length);
+      state.selectedPresetItemIds.clear();
+      applySourceTargetDomainPair('preset', curTgtDomain);
+    } else if (raw.startsWith('preset_host::')) {
+      state.presetSourceType = 'host';
+      state.presetSourceKey = raw.slice('preset_host::'.length);
+      state.selectedPresetItemIds.clear();
+      applySourceTargetDomainPair('preset', curTgtDomain);
+    } else if (raw.startsWith('wb_ext::')) {
+      state.wbSourceType = 'external';
+      state.wbSourceKey = raw.slice('wb_ext::'.length);
+      state.selectedWbItemUids.clear();
+      applySourceTargetDomainPair('worldbook', curTgtDomain);
+    } else if (raw.startsWith('wb_host::')) {
+      state.wbSourceType = 'host';
+      state.wbSourceKey = raw.slice('wb_host::'.length);
+      state.selectedWbItemUids.clear();
+      applySourceTargetDomainPair('worldbook', curTgtDomain);
+    }
+    state.pickerOpenFor = '';
+    await ensureActiveResourcesHydrated();
+    renderWorkbenchModal();
+    return;
+  }
+
+  if (side === 'target') {
+    const curSrcDomain = isUsingPresetSource() ? 'preset' : 'worldbook';
+    if (raw.startsWith('preset_target::')) {
+      state.presetTargetName = raw.slice('preset_target::'.length);
+      state.presetNewNameDirty = false;
+      applySourceTargetDomainPair(curSrcDomain, 'preset');
+      state.pickerOpenFor = '';
+      await ensureActiveResourcesHydrated();
+      resetPresetDraftFromHost(true);
+    } else if (raw.startsWith('wb_target::')) {
+      state.wbTargetName = raw.slice('wb_target::'.length);
+      state.wbNewNameDirty = false;
+      if (state.wbTargetName === '__NEW_BLANK__') state.wbSaveMode = 'save_as';
+      applySourceTargetDomainPair(curSrcDomain, 'worldbook');
+      state.pickerOpenFor = '';
+      await ensureActiveResourcesHydrated();
+      resetWbDraftFromHost(true);
+    }
+    renderWorkbenchModal();
+  }
 }
 
 function renderPresetSourcePaneHtml() {
@@ -2794,9 +3067,7 @@ function renderPresetSourcePaneHtml() {
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row st-ps-desktop-only-row">
           <span class="st-ps-pair-tag">从 A</span>
-          <select class="text_pole st-ps-select" data-change="unified-any-source-select" title="选择来源 A（酒馆内预设、世界书或本地 JSON）">
-            ${combinedSourceOptions}
-          </select>
+          ${renderPickerTriggerHtml('source')}
           <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="preset">
             <i class="fa-solid fa-folder-open"></i>
             <span>+ 本地 JSON</span>
@@ -2900,9 +3171,7 @@ function renderWorldbookSourcePaneHtml() {
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row st-ps-desktop-only-row">
           <span class="st-ps-pair-tag">从 A</span>
-          <select class="text_pole st-ps-select" data-change="unified-any-source-select" title="选择来源 A（酒馆内预设、世界书或本地 JSON）">
-            ${combinedSourceOptions}
-          </select>
+          ${renderPickerTriggerHtml('source')}
           <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="worldbook">
             <i class="fa-solid fa-folder-open"></i>
             <span>+ 本地 JSON</span>
@@ -3100,9 +3369,9 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row">
           <span class="st-ps-pair-tag is-target st-ps-desktop-only-inline">放进 B</span>
-          <select class="text_pole st-ps-select st-ps-desktop-only-inline" data-change="unified-any-target-select" title="选择目标 B（酒馆内预设或世界书）">
-            ${buildUnifiedAnyTargetOptionsHtml()}
-          </select>
+          <div class="st-ps-desktop-only-inline" style="flex:1;min-width:0;display:flex;">
+            ${renderPickerTriggerHtml('target')}
+          </div>
           <span class="st-ps-mobile-target-hint">目标 B：<b>${escapeHtml(state.presetTargetName || '未选')}</b></span>
           <button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer" title="按来源批次拆回">
             <i class="fa-solid fa-clock-rotate-left"></i>
@@ -3336,9 +3605,9 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
       <div class="st-ps-pane-top">
         <div class="st-ps-bar-row st-ps-nowrap-row">
           <span class="st-ps-pair-tag is-target st-ps-desktop-only-inline">放进 B</span>
-          <select class="text_pole st-ps-select st-ps-desktop-only-inline" data-change="unified-any-target-select" title="选择目标 B（酒馆内预设或世界书）">
-            ${buildUnifiedAnyTargetOptionsHtml()}
-          </select>
+          <div class="st-ps-desktop-only-inline" style="flex:1;min-width:0;display:flex;">
+            ${renderPickerTriggerHtml('target')}
+          </div>
           <span class="st-ps-mobile-target-hint">目标 B：<b>${escapeHtml(isBlankBase ? '新建空白世界书' : state.wbTargetName)}</b></span>
           ${
             isBlankBase
@@ -3493,14 +3762,10 @@ function renderWorkbenchModal() {
 
           <div class="st-ps-mobile-pair-bar">
             <span class="st-ps-pair-tag">从A</span>
-            <select class="text_pole st-ps-select" data-change="unified-any-source-select" title="选择来源 A（酒馆内预设、世界书或本地 JSON）">
-              ${anySourceOptionsHtml}
-            </select>
+            ${renderPickerTriggerHtml('source')}
             <span class="st-ps-pair-arrow">→</span>
             <span class="st-ps-pair-tag is-target">进B</span>
-            <select class="text_pole st-ps-select" data-change="unified-any-target-select" title="选择目标 B（酒馆内预设或世界书）">
-              ${anyTargetOptionsHtml}
-            </select>
+            ${renderPickerTriggerHtml('target')}
             <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-pair-file-btn" data-action="open-external-json" data-expect="${usingPresetSrc ? 'preset' : 'worldbook'}" title="打开本地 JSON / 角色卡">
               <i class="fa-solid fa-folder-open"></i>
             </button>
@@ -3531,6 +3796,8 @@ function renderWorkbenchModal() {
           <div class="st-ps-col st-ps-col-left">${leftHtml}</div>
           <div class="st-ps-col st-ps-col-right">${rightHtml}</div>
         </div>
+
+        ${renderResourcePickerPopoverHtml()}
 
         <input id="st_ps_hidden_file_input" type="file" accept=".json,.png,application/json,image/png" multiple hidden />
       </div>
@@ -3880,6 +4147,44 @@ function bindModalDelegatedEvents(modal) {
     const action = actionEl.getAttribute('data-action');
     if (!action) return;
 
+    if (action === 'toggle-resource-picker') {
+      ev.stopPropagation();
+      const side = actionEl.getAttribute('data-side') || 'source';
+      if (state.pickerOpenFor === side) {
+        state.pickerOpenFor = '';
+        renderWorkbenchModal();
+        return;
+      }
+      state.pickerOpenFor = side;
+      state.pickerSearch = '';
+      const info = side === 'source' ? getCurrentSourceSummary() : getCurrentTargetSummary();
+      state.pickerTab = info.defaultTab || 'preset';
+      renderWorkbenchModal();
+      const searchInput = modal.querySelector('[data-input="resource-picker-search"]');
+      searchInput?.focus();
+      return;
+    }
+    if (action === 'close-resource-picker') {
+      if (actionEl.classList.contains('st-ps-picker-backdrop') && ev.target !== actionEl) {
+        return;
+      }
+      state.pickerOpenFor = '';
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'set-picker-tab') {
+      state.pickerTab = actionEl.getAttribute('data-tab') || 'preset';
+      renderWorkbenchModal();
+      const searchInput = modal.querySelector('[data-input="resource-picker-search"]');
+      searchInput?.focus();
+      return;
+    }
+    if (action === 'pick-resource-item') {
+      const side = actionEl.getAttribute('data-side') || 'source';
+      const val = actionEl.getAttribute('data-val') || '';
+      await applyPickedResourceValue(side, val);
+      return;
+    }
     if (action === 'backdrop-close') {
       if (ev.target === actionEl) closeWorkbenchModal();
       return;
@@ -4612,6 +4917,19 @@ function bindModalDelegatedEvents(modal) {
     const inputKey = target.getAttribute('data-input');
     if (!inputKey) return;
 
+    if (inputKey === 'resource-picker-search') {
+      const cursor = target.selectionStart;
+      state.pickerSearch = target.value;
+      renderWorkbenchModal();
+      const nextInput = modal.querySelector('[data-input="resource-picker-search"]');
+      if (nextInput) {
+        nextInput.focus();
+        try {
+          nextInput.setSelectionRange(cursor, cursor);
+        } catch (_e) {}
+      }
+      return;
+    }
     if (inputKey === 'preset-source-search') {
       const cursor = target.selectionStart;
       state.presetSourceSearch = target.value;
