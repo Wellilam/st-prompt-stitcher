@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.5.0';
+const CURRENT_EXT_VERSION = '1.5.1';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -459,7 +459,183 @@ function getActiveOpenAiPresetName() {
 }
 
 /**
- * 读取酒馆面板内当前激活预设的内存实时状态（含未点保存的条目开关、正文修改与采样参数）
+ * SillyTavern openai.js settingsToUpdate 精确映射表：[presetJsonKey, oaiSettingsKey, isConnectionField]
+ * 注意：oai_settings 中温度等 8 项采样键名为 temp_openai / freq_pen_openai 等，与预设 JSON 键名不同！
+ */
+const OAI_PRESET_SETTINGS_BINDINGS = Object.freeze([
+  ['chat_completion_source', 'chat_completion_source', true],
+  ['temperature', 'temp_openai', false],
+  ['frequency_penalty', 'freq_pen_openai', false],
+  ['presence_penalty', 'pres_pen_openai', false],
+  ['top_p', 'top_p_openai', false],
+  ['top_k', 'top_k_openai', false],
+  ['top_a', 'top_a_openai', false],
+  ['min_p', 'min_p_openai', false],
+  ['repetition_penalty', 'repetition_penalty_openai', false],
+  ['max_context_unlocked', 'max_context_unlocked', false],
+  ['group_models', 'group_models', true],
+  ['sort_models', 'sort_models', true],
+  ['openai_model', 'openai_model', true],
+  ['claude_model', 'claude_model', true],
+  ['openrouter_model', 'openrouter_model', true],
+  ['openrouter_use_fallback', 'openrouter_use_fallback', true],
+  ['openrouter_providers', 'openrouter_providers', true],
+  ['openrouter_quantizations', 'openrouter_quantizations', true],
+  ['openrouter_allow_fallbacks', 'openrouter_allow_fallbacks', true],
+  ['openrouter_middleout', 'openrouter_middleout', true],
+  ['tool_reasoning_mode', 'tool_reasoning_mode', false],
+  ['ai21_model', 'ai21_model', true],
+  ['mistralai_model', 'mistralai_model', true],
+  ['cohere_model', 'cohere_model', true],
+  ['perplexity_model', 'perplexity_model', true],
+  ['groq_model', 'groq_model', true],
+  ['chutes_model', 'chutes_model', true],
+  ['siliconflow_model', 'siliconflow_model', true],
+  ['siliconflow_endpoint', 'siliconflow_endpoint', true],
+  ['minimax_model', 'minimax_model', true],
+  ['minimax_endpoint', 'minimax_endpoint', true],
+  ['electronhub_model', 'electronhub_model', true],
+  ['nanogpt_model', 'nanogpt_model', true],
+  ['nanogpt_provider', 'nanogpt_provider', true],
+  ['nanogpt_payg_override', 'nanogpt_payg_override', true],
+  ['deepseek_model', 'deepseek_model', true],
+  ['aimlapi_model', 'aimlapi_model', true],
+  ['xai_model', 'xai_model', true],
+  ['pollinations_model', 'pollinations_model', true],
+  ['pollinations_endpoint', 'pollinations_endpoint', true],
+  ['moonshot_model', 'moonshot_model', true],
+  ['fireworks_model', 'fireworks_model', true],
+  ['cometapi_model', 'cometapi_model', true],
+  ['custom_model', 'custom_model', true],
+  ['custom_url', 'custom_url', true],
+  ['custom_include_body', 'custom_include_body', true],
+  ['custom_exclude_body', 'custom_exclude_body', true],
+  ['custom_include_headers', 'custom_include_headers', true],
+  ['custom_prompt_post_processing', 'custom_prompt_post_processing', true],
+  ['google_model', 'google_model', true],
+  ['vertexai_model', 'vertexai_model', true],
+  ['zai_model', 'zai_model', true],
+  ['zai_endpoint', 'zai_endpoint', true],
+  ['workers_ai_model', 'workers_ai_model', true],
+  ['workers_ai_account_id', 'workers_ai_account_id', true],
+  ['openai_max_context', 'openai_max_context', false],
+  ['openai_max_tokens', 'openai_max_tokens', false],
+  ['names_behavior', 'names_behavior', false],
+  ['send_if_empty', 'send_if_empty', false],
+  ['impersonation_prompt', 'impersonation_prompt', false],
+  ['new_chat_prompt', 'new_chat_prompt', false],
+  ['new_group_chat_prompt', 'new_group_chat_prompt', false],
+  ['new_example_chat_prompt', 'new_example_chat_prompt', false],
+  ['continue_nudge_prompt', 'continue_nudge_prompt', false],
+  ['bias_preset_selected', 'bias_preset_selected', false],
+  ['reverse_proxy', 'reverse_proxy', true],
+  ['wi_format', 'wi_format', false],
+  ['scenario_format', 'scenario_format', false],
+  ['personality_format', 'personality_format', false],
+  ['group_nudge_prompt', 'group_nudge_prompt', false],
+  ['stream_openai', 'stream_openai', false],
+  ['prompts', 'prompts', false],
+  ['prompt_order', 'prompt_order', false],
+  ['show_external_models', 'show_external_models', true],
+  ['proxy_password', 'proxy_password', true],
+  ['assistant_prefill', 'assistant_prefill', false],
+  ['assistant_impersonation', 'assistant_impersonation', false],
+  ['use_sysprompt', 'use_sysprompt', false],
+  ['vertexai_auth_mode', 'vertexai_auth_mode', true],
+  ['vertexai_region', 'vertexai_region', true],
+  ['vertexai_express_project_id', 'vertexai_express_project_id', true],
+  ['squash_system_messages', 'squash_system_messages', false],
+  ['media_inlining', 'media_inlining', false],
+  ['inline_image_quality', 'inline_image_quality', false],
+  ['continue_prefill', 'continue_prefill', false],
+  ['continue_postfix', 'continue_postfix', false],
+  ['function_calling', 'function_calling', false],
+  ['tool_call_recurse_limit', 'tool_call_recurse_limit', false],
+  ['show_thoughts', 'show_thoughts', false],
+  ['reasoning_effort', 'reasoning_effort', false],
+  ['verbosity', 'verbosity', false],
+  ['enable_web_search', 'enable_web_search', false],
+  ['seed', 'seed', false],
+  ['n', 'n', false],
+  ['bypass_status_check', 'bypass_status_check', true],
+  ['request_images', 'request_images', false],
+  ['request_image_aspect_ratio', 'request_image_aspect_ratio', false],
+  ['request_image_resolution', 'request_image_resolution', false],
+  ['azure_base_url', 'azure_base_url', true],
+  ['azure_deployment_name', 'azure_deployment_name', true],
+  ['azure_api_version', 'azure_api_version', true],
+  ['azure_openai_model', 'azure_openai_model', true],
+]);
+
+function tryParsePresetObj(raw) {
+  if (!raw) return null;
+  let obj = raw;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch (_e) {
+      return null;
+    }
+  }
+  if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+    return obj;
+  }
+  return null;
+}
+
+/**
+ * 直接从宿主 PresetManager 内存列表读取指定预设的最新已保存对象（绕过旧会话缓存）
+ */
+function readStoredOpenAiPresetFromManager(name) {
+  const target = String(name || '').trim();
+  if (!target) return null;
+  const pm = getOpenAiPresetManager();
+  if (!pm) return null;
+
+  try {
+    const { presets, preset_names } = pm.getPresetList?.('openai') || pm.getPresetList?.() || {};
+    let raw = null;
+    if (Array.isArray(presets) && preset_names) {
+      let idx = -1;
+      if (Array.isArray(preset_names)) {
+        idx = preset_names.indexOf(target);
+        if (idx < 0) {
+          idx = preset_names.findIndex(
+            (n) => String(n || '').trim().toLowerCase() === target.toLowerCase()
+          );
+        }
+      } else if (typeof preset_names === 'object') {
+        if (preset_names[target] !== undefined) {
+          idx = Number(preset_names[target]);
+        } else {
+          const hitKey = Object.keys(preset_names).find(
+            (k) => k.trim().toLowerCase() === target.toLowerCase()
+          );
+          if (hitKey !== undefined) idx = Number(preset_names[hitKey]);
+        }
+      }
+      if (Number.isInteger(idx) && idx >= 0 && presets[idx]) {
+        raw = tryParsePresetObj(presets[idx]);
+      }
+    }
+
+    if (!raw) {
+      const knownNames = pm.getAllPresets?.();
+      const maybeExists = !Array.isArray(knownNames) || knownNames.includes(target);
+      if (maybeExists) {
+        raw = tryParsePresetObj(pm.getCompletionPresetByName?.(target));
+      }
+    }
+
+    return raw ? deepClone(raw) : null;
+  } catch (err) {
+    console.warn(`[${MODULE_ID}] 读取预设 "${target}" 失败:`, err);
+    return null;
+  }
+}
+
+/**
+ * 读取酒馆面板内当前激活预设的内存实时状态（含未点更新预设按钮的条目开关、人称/文风选项、正文修改、采样滑块与助手变量）
  */
 function readLivePanelOpenAiPresetIfActive(name) {
   const target = String(name || '').trim();
@@ -469,7 +645,67 @@ function readLivePanelOpenAiPresetIfActive(name) {
     return null;
   }
 
-  const baseStored = state.loadedHostPresets.get(target) || {};
+  // 始终优先取 PresetManager 最新已保存对象作为基底，避免首次打开或点击刷新后基底为空对象
+  const baseStored =
+    readStoredOpenAiPresetFromManager(activeName) ||
+    readStoredOpenAiPresetFromManager(target) ||
+    state.loadedHostPresets.get(target) ||
+    {};
+
+  try {
+    const ctx = getContext();
+    const liveOai = ctx?.chatCompletionSettings;
+    if (
+      liveOai &&
+      typeof liveOai === 'object' &&
+      !Array.isArray(liveOai) &&
+      Array.isArray(liveOai.prompts) &&
+      liveOai.prompts.length > 0
+    ) {
+      const merged = deepClone(baseStored);
+      const bindConn = liveOai.bind_preset_to_connection !== false;
+
+      for (const [presetKey, settingsKey, isConnection] of OAI_PRESET_SETTINGS_BINDINGS) {
+        if (isConnection && !bindConn && merged[presetKey] !== undefined) {
+          continue;
+        }
+        if (liveOai[settingsKey] !== undefined) {
+          merged[presetKey] = deepClone(liveOai[settingsKey]);
+        } else if (liveOai[presetKey] !== undefined) {
+          // 兼容单测或部分宿主直接以预设键名暴露在 chatCompletionSettings 上的情况
+          merged[presetKey] = deepClone(liveOai[presetKey]);
+        }
+      }
+
+      const mergedExt = {
+        ...(baseStored.extensions || {}),
+        ...(liveOai.extensions || {}),
+      };
+      merged.extensions = deepClone(mergedExt);
+
+      // 确保 100001（酒馆 OpenAI 实时激活桶）中的开关状态同步覆盖到 100000 备用桶
+      const normalized = ensureValidOpenAiPresetStructure(merged);
+      const bucket100001 = normalized.prompt_order?.find(
+        (b) => Number(b?.character_id) === 100001
+      );
+      const bucket100000 = normalized.prompt_order?.find(
+        (b) => Number(b?.character_id) === 100000
+      );
+      if (Array.isArray(bucket100001?.order) && Array.isArray(bucket100000?.order)) {
+        const liveEnableMap = new Map(
+          bucket100001.order.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
+        );
+        for (const item of bucket100000.order) {
+          const id = String(item?.identifier || '');
+          if (liveEnableMap.has(id)) {
+            item.enabled = liveEnableMap.get(id);
+          }
+        }
+      }
+      return normalized;
+    }
+  } catch (_e) {}
+
   const pm = getOpenAiPresetManager();
   if (pm && typeof pm.getPresetSettings === 'function') {
     try {
@@ -497,30 +733,6 @@ function readLivePanelOpenAiPresetIfActive(name) {
       console.warn(`[${MODULE_ID}] pm.getPresetSettings 读取异常:`, err);
     }
   }
-
-  try {
-    const ctx = getContext();
-    const liveOai = ctx.chatCompletionSettings;
-    if (
-      liveOai &&
-      typeof liveOai === 'object' &&
-      !Array.isArray(liveOai) &&
-      Array.isArray(liveOai.prompts) &&
-      liveOai.prompts.length > 0
-    ) {
-      const mergedExt = {
-        ...(baseStored.extensions || {}),
-        ...(liveOai.extensions || {}),
-      };
-      return ensureValidOpenAiPresetStructure(
-        deepClone({
-          ...baseStored,
-          ...liveOai,
-          extensions: mergedExt,
-        })
-      );
-    }
-  } catch (_e) {}
 
   return null;
 }
@@ -581,73 +793,23 @@ function refreshHostPresetNames() {
 function readHostOpenAiPreset(name) {
   const target = String(name || '').trim();
   if (!target) return null;
-  if (state.loadedHostPresets.has(target)) {
-    return deepClone(state.loadedHostPresets.get(target));
-  }
-  const pm = getOpenAiPresetManager();
 
-  const tryParsePresetObj = (raw) => {
-    if (!raw) return null;
-    let obj = raw;
-    if (typeof obj === 'string') {
-      try {
-        obj = JSON.parse(obj);
-      } catch (_e) {
-        return null;
-      }
-    }
-    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-      return obj;
-    }
-    return null;
-  };
-
-  if (pm) {
-    try {
-      const { presets, preset_names } = pm.getPresetList?.('openai') || pm.getPresetList?.() || {};
-      let raw = null;
-      if (Array.isArray(presets) && preset_names) {
-        let idx = -1;
-        if (Array.isArray(preset_names)) {
-          idx = preset_names.indexOf(target);
-          if (idx < 0) {
-            idx = preset_names.findIndex(
-              (n) => String(n || '').trim().toLowerCase() === target.toLowerCase()
-            );
-          }
-        } else if (typeof preset_names === 'object') {
-          if (preset_names[target] !== undefined) {
-            idx = Number(preset_names[target]);
-          } else {
-            const hitKey = Object.keys(preset_names).find(
-              (k) => k.trim().toLowerCase() === target.toLowerCase()
-            );
-            if (hitKey !== undefined) idx = Number(preset_names[hitKey]);
-          }
-        }
-        if (Number.isInteger(idx) && idx >= 0 && presets[idx]) {
-          raw = tryParsePresetObj(presets[idx]);
-        }
-      }
-
-      if (!raw) {
-        const knownNames = pm.getAllPresets?.();
-        const maybeExists = !Array.isArray(knownNames) || knownNames.includes(target);
-        if (maybeExists) {
-          raw = tryParsePresetObj(pm.getCompletionPresetByName?.(target));
-        }
-      }
-
-      if (raw) {
-        const cloned = ensureValidOpenAiPresetStructure(deepClone(raw));
-        state.loadedHostPresets.set(target, cloned);
-        return deepClone(cloned);
-      }
-    } catch (err) {
-      console.warn(`[${MODULE_ID}] 读取预设 "${target}" 失败:`, err);
-    }
+  // 1) 若读取的是当前正在使用的激活预设，始终优先读取酒馆内存实时状态（保留刚改过的人称/开关/滑块/变量）
+  const liveActive = readLivePanelOpenAiPresetIfActive(target);
+  if (liveActive) {
+    state.loadedHostPresets.set(target, deepClone(liveActive));
+    return deepClone(liveActive);
   }
 
+  // 2) 直接从 PresetManager 内存列表读取最新已保存预设（绝不因旧缓存而读回刚导入时的初始状态）
+  const freshStored = readStoredOpenAiPresetFromManager(target);
+  if (freshStored) {
+    const normalized = ensureValidOpenAiPresetStructure(deepClone(freshStored));
+    state.loadedHostPresets.set(target, normalized);
+    return deepClone(normalized);
+  }
+
+  // 3) 兜底：异步拉取缓存（如 Luker 按需加载的非当前预设或离线单测注入）
   if (state.loadedHostPresets.has(target)) {
     return deepClone(state.loadedHostPresets.get(target));
   }
@@ -673,11 +835,27 @@ async function resolveHostAccountQueryParam() {
   return '';
 }
 
-async function hydrateHostOpenAiPresetIfNeeded(name) {
+async function hydrateHostOpenAiPresetIfNeeded(name, { forceBackendRefresh = false } = {}) {
   const target = String(name || '').trim();
   if (!target) return null;
-  const syncHit = readHostOpenAiPreset(target);
-  if (syncHit) return syncHit;
+
+  const liveActive = readLivePanelOpenAiPresetIfActive(target);
+  if (liveActive) {
+    state.loadedHostPresets.set(target, deepClone(liveActive));
+    return deepClone(liveActive);
+  }
+
+  if (!forceBackendRefresh) {
+    const syncHit = readHostOpenAiPreset(target);
+    if (syncHit) return syncHit;
+  } else {
+    const managerHit = readStoredOpenAiPresetFromManager(target);
+    if (managerHit) {
+      const normalized = ensureValidOpenAiPresetStructure(deepClone(managerHit));
+      state.loadedHostPresets.set(target, normalized);
+      return deepClone(normalized);
+    }
+  }
 
   // 1) Luker v2.9+ 原生 context.readPresetDocument('openai', target)
   try {
@@ -703,7 +881,7 @@ async function hydrateHostOpenAiPresetIfNeeded(name) {
       : [`/api/presets/get?apiId=openai&name=${encodeURIComponent(target)}`];
 
     for (const url of urls) {
-      const resp = await fetch(url, { headers: getRequestHeadersJson() });
+      const resp = await fetch(url, { headers: getRequestHeadersJson(), cache: 'no-store' });
       if (!resp.ok) continue;
       const doc = await resp.json();
       const unwrapped =
@@ -719,14 +897,73 @@ async function hydrateHostOpenAiPresetIfNeeded(name) {
   } catch (err) {
     console.warn(`[${MODULE_ID}] 异步拉取预设 "${target}" 跳过:`, err);
   }
-  return null;
+  return readHostOpenAiPreset(target);
 }
 
-async function saveHostOpenAiPreset(targetName, presetData, { switchActive = true } = {}) {
+function updateStoredPresetInManagerMemory(presetName, presetObj) {
+  const pm = getOpenAiPresetManager();
+  if (!pm) return false;
+  try {
+    const { presets, preset_names } = pm.getPresetList?.('openai') || pm.getPresetList?.() || {};
+    if (!Array.isArray(presets) || !preset_names) return false;
+    let idx = -1;
+    if (Array.isArray(preset_names)) {
+      idx = preset_names.findIndex(
+        (n) => String(n || '').trim().toLowerCase() === String(presetName || '').trim().toLowerCase()
+      );
+    } else if (typeof preset_names === 'object') {
+      const hitKey = Object.keys(preset_names).find(
+        (k) => k.trim().toLowerCase() === String(presetName || '').trim().toLowerCase()
+      );
+      if (hitKey !== undefined) idx = Number(preset_names[hitKey]);
+    }
+    if (Number.isInteger(idx) && idx >= 0 && idx < presets.length) {
+      presets[idx] = deepClone(presetObj);
+      return true;
+    }
+  } catch (_e) {}
+  return false;
+}
+
+function waitForOaiPresetChangeSettle(timeoutMs = 350) {
+  try {
+    const ctx = getContext();
+    const evSource = ctx?.eventSource;
+    const afterEvt = ctx?.event_types?.OAI_PRESET_CHANGED_AFTER || 'oai_preset_changed_after';
+    if (!evSource || typeof evSource.once !== 'function') {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      let timer = 0;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        try {
+          evSource.removeListener?.(afterEvt, finish);
+        } catch (_e) {}
+        resolve();
+      };
+      timer = setTimeout(finish, timeoutMs);
+      evSource.once(afterEvt, finish);
+    });
+  } catch (_e) {
+    return Promise.resolve();
+  }
+}
+
+async function saveHostOpenAiPreset(
+  targetName,
+  presetData,
+  { switchActive = true, silentDiskAndMemoryOnly = false } = {}
+) {
   const cleanName = sanitizeFileStem(targetName, '缝合预设');
   const payload = ensureValidOpenAiPresetStructure(deepClone(presetData));
   const pm = getOpenAiPresetManager();
   const prevSelected = getActiveOpenAiPresetName();
+  const isSameAsPrevActive =
+    Boolean(prevSelected) && prevSelected.toLowerCase() === cleanName.toLowerCase();
 
   const syncActiveHostPresetExtensions = (savedName) => {
     try {
@@ -754,10 +991,30 @@ async function saveHostOpenAiPreset(targetName, presetData, { switchActive = tru
   };
 
   if (pm && typeof pm.savePreset === 'function') {
+    const existsAlready = Boolean(readStoredOpenAiPresetFromManager(cleanName));
+    const shouldSkipUiTrigger =
+      silentDiskAndMemoryOnly || (!switchActive && !isSameAsPrevActive && existsAlready);
+
+    if (shouldSkipUiTrigger) {
+      await pm.savePreset(cleanName, payload, { skipUpdate: true });
+      updateStoredPresetInManagerMemory(cleanName, payload);
+      refreshHostPresetNames();
+      const resolvedSavedName = state.hostPresetNames.includes(cleanName)
+        ? cleanName
+        : state.hostPresetNames.find((n) => n.toLowerCase() === cleanName.toLowerCase()) ||
+          cleanName;
+      state.loadedHostPresets.set(resolvedSavedName, deepClone(payload));
+      syncActiveHostPresetExtensions(resolvedSavedName);
+      return resolvedSavedName;
+    }
+
+    const settlePromise = waitForOaiPresetChangeSettle(350);
     await pm.savePreset(cleanName, payload, {
       skipUpdate: false,
       select: Boolean(switchActive),
     });
+    await settlePromise;
+
     refreshHostPresetNames();
     const resolvedSavedName = state.hostPresetNames.includes(cleanName)
       ? cleanName
@@ -765,9 +1022,12 @@ async function saveHostOpenAiPreset(targetName, presetData, { switchActive = tru
         cleanName;
     state.loadedHostPresets.set(resolvedSavedName, deepClone(payload));
 
-    if (!switchActive && prevSelected && prevSelected !== resolvedSavedName) {
+    if (!switchActive && prevSelected && prevSelected.toLowerCase() !== resolvedSavedName.toLowerCase()) {
       try {
-        await pm.selectPreset?.(prevSelected);
+        const prevOptionVal = pm.findPreset?.(prevSelected);
+        if (prevOptionVal !== undefined && prevOptionVal !== null && prevOptionVal !== '') {
+          await pm.selectPreset?.(prevOptionVal);
+        }
       } catch (_e) {}
     }
     syncActiveHostPresetExtensions(resolvedSavedName);
@@ -788,6 +1048,7 @@ async function saveHostOpenAiPreset(targetName, presetData, { switchActive = tru
   }
   const resJson = await resp.json();
   const savedName = String(resJson?.name || cleanName);
+  updateStoredPresetInManagerMemory(savedName, payload);
   state.loadedHostPresets.set(savedName, deepClone(payload));
   refreshHostPresetNames();
   syncActiveHostPresetExtensions(savedName);
@@ -2367,6 +2628,68 @@ function insertOrderEntriesRelativeToEntry(
   return nextOrder;
 }
 
+/**
+ * 当草稿含有尚未保存的暂存缝合项、但用户在酒馆面板中刚切换过开关或改过原条目时，
+ * 将所有未在缝合台内手改过的开关、条目正文与变量无损对齐到最新宿主状态。
+ */
+function reconcilePresetDraftWithLiveHost() {
+  const draft = state.presetDraft;
+  const targetName = state.presetTargetName;
+  if (!draft || !targetName || draft.baseName !== targetName) return;
+
+  const latestRaw = readHostOpenAiPreset(targetName);
+  if (!latestRaw) return;
+  const latest = ensureValidOpenAiPresetStructure(deepClone(latestRaw));
+
+  const snapPromptsMap = new Map(
+    (draft.baseSnapshot?.prompts || []).map((p) => [String(p?.identifier || ''), p])
+  );
+  const livePromptsMap = new Map(
+    (latest.prompts || []).map((p) => [String(p?.identifier || ''), p])
+  );
+
+  draft.data.prompts = (draft.data.prompts || []).map((dp) => {
+    const id = String(dp?.identifier || '');
+    if (draft.stagedMeta?.has(id)) return dp;
+    const snapP = snapPromptsMap.get(id);
+    const liveP = livePromptsMap.get(id);
+    if (snapP && liveP && JSON.stringify(dp) === JSON.stringify(snapP)) {
+      return deepClone(liveP);
+    }
+    return dp;
+  });
+
+  const snapPrimary = getPrimaryOrderListFromPreset(draft.baseSnapshot) || [];
+  const draftPrimary = getPrimaryOrderListFromPreset(draft.data) || [];
+  const livePrimary = getPrimaryOrderListFromPreset(latest) || [];
+  const snapEnabledMap = new Map(
+    snapPrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
+  );
+  const draftEnabledMap = new Map(
+    draftPrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
+  );
+  const liveEnabledMap = new Map(
+    livePrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
+  );
+
+  for (const bucket of draft.data.prompt_order || []) {
+    if (!Array.isArray(bucket?.order)) continue;
+    for (const item of bucket.order) {
+      const id = String(item?.identifier || '');
+      if (!id || draft.stagedMeta?.has(id)) continue;
+      if (
+        snapEnabledMap.has(id) &&
+        draftEnabledMap.get(id) === snapEnabledMap.get(id) &&
+        liveEnabledMap.has(id)
+      ) {
+        item.enabled = liveEnabledMap.get(id);
+      }
+    }
+  }
+
+  draft.baseSnapshot = deepClone(latest);
+}
+
 function resetPresetDraftFromHost(force = false) {
   const targetName = state.presetTargetName;
   if (!targetName) {
@@ -2521,19 +2844,29 @@ function applyNewPrimaryOrderToAllPresetBuckets(draftData, nextPrimaryOrder) {
   const rankMap = new Map(
     nextPrimaryOrder.map((o, idx) => [String(o?.identifier || ''), idx])
   );
+  const enabledMap = new Map(
+    nextPrimaryOrder.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
+  );
   for (const bucket of draftData.prompt_order || []) {
     if (!Array.isArray(bucket?.order)) continue;
     if (Number(bucket.character_id) === 100001) {
       bucket.order = deepClone(nextPrimaryOrder);
     } else {
-      bucket.order = [...bucket.order].sort((a, b) => {
-        const ra = rankMap.get(String(a?.identifier || ''));
-        const rb = rankMap.get(String(b?.identifier || ''));
-        if (ra === undefined && rb === undefined) return 0;
-        if (ra === undefined) return 1;
-        if (rb === undefined) return -1;
-        return ra - rb;
-      });
+      bucket.order = [...bucket.order]
+        .map((item) => {
+          const id = String(item?.identifier || '');
+          return enabledMap.has(id)
+            ? { ...item, enabled: enabledMap.get(id) }
+            : item;
+        })
+        .sort((a, b) => {
+          const ra = rankMap.get(String(a?.identifier || ''));
+          const rb = rankMap.get(String(b?.identifier || ''));
+          if (ra === undefined && rb === undefined) return 0;
+          if (ra === undefined) return 1;
+          if (rb === undefined) return -1;
+          return ra - rb;
+        });
     }
   }
 }
@@ -7871,11 +8204,30 @@ async function openWorkbenchModal(initialMode = null) {
   }
   modal.hidden = false;
 
+  // 打开工作台时：若有真实 PresetManager，清空旧会话预设缓存并优先同步酒馆当前实时状态，确保绝不读回刚导入时的旧配置
+  if (getOpenAiPresetManager()) {
+    state.loadedHostPresets.clear();
+  }
+  syncLiveActivePresetFromHostPanel();
   syncDefaultSelections();
+  if (!state.presetDraft?.dirty) {
+    resetPresetDraftFromHost(true);
+  } else {
+    reconcilePresetDraftWithLiveHost();
+  }
   renderWorkbenchModal();
+
   await ensureActiveResourcesHydrated();
-  resetPresetDraftFromHost(false);
-  resetWbDraftFromHost(false);
+  if (!state.presetDraft?.dirty) {
+    resetPresetDraftFromHost(true);
+  } else {
+    reconcilePresetDraftWithLiveHost();
+  }
+  if (!state.wbDraft?.dirty) {
+    resetWbDraftFromHost(true);
+  } else {
+    resetWbDraftFromHost(false);
+  }
   renderWorkbenchModal();
 }
 
@@ -8401,16 +8753,19 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
     return ensureValidOpenAiPresetStructure(deepClone(draft.data));
   }
   const merged = ensureValidOpenAiPresetStructure(deepClone(latestBase));
+
+  // 1) 三路合并 prompts：未在缝合台中修改过的原条目一律保留宿主最新正文（含用户在酒馆面板刚改过并保存的人称/文风正文）
   const snapPromptsMap = new Map(
     (draft.baseSnapshot?.prompts || []).map((p) => [String(p?.identifier || ''), p])
   );
   const livePromptsMap = new Map(
     (merged.prompts || []).map((p) => [String(p?.identifier || ''), p])
   );
+  const draftPromptIds = new Set();
 
-  // 若用户在酒馆面板刚改过原预设某条目且未在缝合台改过它，则保留面板最新值；新缝入或缝合台改过的条目保持草稿值
   const finalPrompts = (draft.data?.prompts || []).map((dp) => {
     const id = String(dp?.identifier || '');
+    if (id) draftPromptIds.add(id);
     if (draft.stagedMeta?.has(id)) return deepClone(dp);
     const snapP = snapPromptsMap.get(id);
     const liveP = livePromptsMap.get(id);
@@ -8419,57 +8774,181 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
     }
     return deepClone(dp);
   });
-
+  for (const [id, liveP] of livePromptsMap.entries()) {
+    if (id && !draftPromptIds.has(id) && !snapPromptsMap.has(id)) {
+      finalPrompts.push(deepClone(liveP));
+    }
+  }
   merged.prompts = finalPrompts;
-  merged.prompt_order = deepClone(draft.data?.prompt_order || merged.prompt_order);
+
+  // 2) 三路合并 prompt_order（核心：保护用户在酒馆里已打开/关闭的所有条目开关，如第二人称→第三人称切换！）
+  const snapPrimary = getPrimaryOrderListFromPreset(draft.baseSnapshot) || [];
+  const draftPrimary = getPrimaryOrderListFromPreset(draft.data) || [];
+  const livePrimary = getPrimaryOrderListFromPreset(merged) || [];
+
+  const snapEnabledMap = new Map(
+    snapPrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
+  );
+  const draftEnabledMap = new Map(
+    draftPrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
+  );
+  const liveEnabledMap = new Map(
+    livePrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
+  );
+
+  const resolveItemEnabled = (id, fallbackEnabled) => {
+    if (!id) return Boolean(fallbackEnabled);
+    if (draft.stagedMeta?.has(id)) {
+      return draftEnabledMap.has(id) ? draftEnabledMap.get(id) : Boolean(fallbackEnabled);
+    }
+    const hasSnap = snapEnabledMap.has(id);
+    const hasDraft = draftEnabledMap.has(id);
+    // 只有当用户在缝合台内主动拨动过该条目开关（draft !== snap）时才采用 draft 值；否则一律保留宿主最新 live 开关！
+    if (hasSnap && hasDraft && draftEnabledMap.get(id) !== snapEnabledMap.get(id)) {
+      return draftEnabledMap.get(id);
+    }
+    if (liveEnabledMap.has(id)) {
+      return liveEnabledMap.get(id);
+    }
+    return hasDraft ? draftEnabledMap.get(id) : Boolean(fallbackEnabled);
+  };
+
+  const baseOrderBuckets = deepClone(draft.data?.prompt_order || merged.prompt_order || []);
+  for (const bucket of baseOrderBuckets) {
+    if (!Array.isArray(bucket?.order)) continue;
+    bucket.order = bucket.order.map((item) => {
+      const id = String(item?.identifier || '');
+      return {
+        ...item,
+        enabled: resolveItemEnabled(id, item?.enabled),
+      };
+    });
+  }
+  merged.prompt_order = baseOrderBuckets;
+
+  // 3) 三路合并 extensions.regex_scripts（保留用户在酒馆正则面板开关过的预设绑定正则状态）
+  const snapRxMap = new Map(
+    (draft.baseSnapshot?.extensions?.regex_scripts || []).map((r) => [String(r?.id || ''), r])
+  );
+  const liveRxMap = new Map(
+    (merged.extensions?.regex_scripts || []).map((r) => [String(r?.id || ''), r])
+  );
+  const draftRxList = draft.data?.extensions?.regex_scripts;
+  let finalRxList = [];
+  if (Array.isArray(draftRxList)) {
+    const seenRxIds = new Set();
+    finalRxList = draftRxList.map((dr) => {
+      const rxId = String(dr?.id || '');
+      if (rxId) seenRxIds.add(rxId);
+      if (draft.stagedRegexMeta?.has(rxId)) return deepClone(dr);
+      const snapR = snapRxMap.get(rxId);
+      const liveR = liveRxMap.get(rxId);
+      if (snapR && liveR && JSON.stringify(dr) === JSON.stringify(snapR)) {
+        return deepClone(liveR);
+      }
+      return deepClone(dr);
+    });
+    for (const [rxId, liveR] of liveRxMap.entries()) {
+      if (rxId && !seenRxIds.has(rxId) && !snapRxMap.has(rxId)) {
+        finalRxList.push(deepClone(liveR));
+      }
+    }
+  } else {
+    finalRxList = deepClone(merged.extensions?.regex_scripts || []);
+  }
+
   const nextExtensions = {
     ...(merged.extensions || {}),
     ...(draft.data?.extensions || {}),
-    regex_scripts: deepClone(
-      draft.data?.extensions?.regex_scripts ||
-        merged.extensions?.regex_scripts ||
-        []
-    ),
+    regex_scripts: finalRxList,
   };
+
+  // 4) 三路合并 extensions.tavern_helper（保留预设切换器脚本写入的最新 preset variables 与脚本开关）
   if (draft.data?.extensions && !Object.hasOwn(draft.data.extensions, 'tavern_helper')) {
-    delete nextExtensions.tavern_helper;
+    if (draft.baseSnapshot?.extensions && Object.hasOwn(draft.baseSnapshot.extensions, 'tavern_helper')) {
+      delete nextExtensions.tavern_helper;
+    } else if (merged.extensions?.tavern_helper !== undefined) {
+      nextExtensions.tavern_helper = deepClone(merged.extensions.tavern_helper);
+    } else {
+      delete nextExtensions.tavern_helper;
+    }
   } else if (draft.data?.extensions?.tavern_helper !== undefined) {
-    nextExtensions.tavern_helper = deepClone(draft.data.extensions.tavern_helper);
+    const snapTh = extractRawTavernHelperContainer(draft.baseSnapshot);
+    const draftTh = extractRawTavernHelperContainer(draft.data);
+    const liveTh = extractRawTavernHelperContainer(merged);
+
+    const snapScMap = new Map((snapTh.scripts || []).map((s) => [String(s?.id || ''), s]));
+    const liveScMap = new Map((liveTh.scripts || []).map((s) => [String(s?.id || ''), s]));
+    const seenScIds = new Set();
+    const mergedScripts = (draftTh.scripts || []).map((ds) => {
+      const scId = String(ds?.id || '');
+      if (scId) seenScIds.add(scId);
+      if (draft.stagedScriptMeta?.has(scId)) return deepClone(ds);
+      const snapS = snapScMap.get(scId);
+      const liveS = liveScMap.get(scId);
+      if (snapS && liveS && JSON.stringify(ds) === JSON.stringify(snapS)) {
+        return deepClone(liveS);
+      }
+      return deepClone(ds);
+    });
+    for (const [scId, liveS] of liveScMap.entries()) {
+      if (scId && !seenScIds.has(scId) && !snapScMap.has(scId)) {
+        mergedScripts.push(deepClone(liveS));
+      }
+    }
+
+    const mergedVars = {
+      ...deepClone(draftTh.variables || {}),
+      ...deepClone(liveTh.variables || {}),
+    };
+    for (const [vk, dv] of Object.entries(draftTh.variables || {})) {
+      const sv = snapTh.variables?.[vk];
+      if (sv === undefined || JSON.stringify(dv) !== JSON.stringify(sv)) {
+        mergedVars[vk] = deepClone(dv);
+      }
+    }
+
+    writeBackTavernHelperContainer(nextExtensions, {
+      scripts: mergedScripts,
+      variables: mergedVars,
+      baseContainer: liveTh.present ? liveTh : draftTh,
+    });
   }
+
   if (draft.data?.extensions && !Object.hasOwn(draft.data.extensions, 'baibaiToolkit')) {
-    delete nextExtensions.baibaiToolkit;
+    if (draft.baseSnapshot?.extensions && Object.hasOwn(draft.baseSnapshot.extensions, 'baibaiToolkit')) {
+      delete nextExtensions.baibaiToolkit;
+    }
   } else if (draft.data?.extensions?.baibaiToolkit !== undefined) {
     nextExtensions.baibaiToolkit = deepClone(draft.data.extensions.baibaiToolkit);
   }
+
   merged.extensions = nextExtensions;
   return ensureValidOpenAiPresetStructure(merged);
 }
 
-async function flushAndSaveBasePresetBeforeStitch(basePresetName, draft) {
+async function resolveFreshBasePresetBeforeSave(basePresetName, draft) {
   const cleanTarget = String(basePresetName || '').trim();
   if (!cleanTarget) return null;
-
-  const activeName = getActiveOpenAiPresetName();
-  const isCurrentActive =
-    Boolean(activeName) && activeName.toLowerCase() === cleanTarget.toLowerCase();
 
   syncLiveActivePresetFromHostPanel();
 
   const livePanelPreset = readLivePanelOpenAiPresetIfActive(cleanTarget);
-  const baseToSave =
-    livePanelPreset ||
-    draft?.baseSnapshot ||
-    readHostOpenAiPreset(cleanTarget) ||
-    null;
+  if (livePanelPreset) {
+    return deepClone(livePanelPreset);
+  }
 
-  if (!baseToSave) return null;
-
-  // 在缝合条目保存之前，先把正在被缝合的原预设（含酒馆面板内未落盘的最新改动）同步保存一遍
-  await saveHostOpenAiPreset(cleanTarget, baseToSave, {
-    switchActive: isCurrentActive,
+  const hydratedFresh = await hydrateHostOpenAiPresetIfNeeded(cleanTarget, {
+    forceBackendRefresh: true,
   });
+  if (hydratedFresh) {
+    return deepClone(hydratedFresh);
+  }
 
-  return deepClone(baseToSave);
+  return (
+    readHostOpenAiPreset(cleanTarget) ||
+    (draft?.baseSnapshot ? deepClone(draft.baseSnapshot) : null)
+  );
 }
 
 async function commitPresetDraftSave({
@@ -8506,7 +8985,9 @@ async function commitPresetDraftSave({
       : prevBaseName;
 
   if (downloadOnly) {
-    const liveBase = readLivePanelOpenAiPresetIfActive(prevBaseName) || state.presetDraft.baseSnapshot;
+    const liveBase =
+      (await resolveFreshBasePresetBeforeSave(prevBaseName, state.presetDraft)) ||
+      state.presetDraft.baseSnapshot;
     const exportPayload = mergeStitchedDraftOntoLatestBase(liveBase, state.presetDraft);
     downloadJsonFile(`${desiredName}.json`, exportPayload);
     renderWorkbenchModal();
@@ -8514,15 +8995,28 @@ async function commitPresetDraftSave({
   }
 
   try {
-    // 1) 在写入缝合条目保存之前，先同步保存一遍正在被缝合的原预设 B
-    const latestSavedBase = await flushAndSaveBasePresetBeforeStitch(
+    // 1) 获取目标原预设 B 的最新实时状态（包含已开/已关的人称与文风条目开关、已改动的提示词与采样滑块）
+    const latestBase = await resolveFreshBasePresetBeforeSave(
       prevBaseName,
       state.presetDraft
     );
 
-    // 2) 将缝合条目与顺序合并到刚同步保存的最新底板上，再保存最终缝合结果
+    // 若选择「另存为新预设」，先静默把原预设 B 的实时面板改动落盘（不触发多余 UI change 竞态）
+    if (
+      saveMode === 'save_as' &&
+      latestBase &&
+      prevBaseName &&
+      prevBaseName.toLowerCase() !== desiredName.toLowerCase()
+    ) {
+      await saveHostOpenAiPreset(prevBaseName, latestBase, {
+        switchActive: false,
+        silentDiskAndMemoryOnly: true,
+      });
+    }
+
+    // 2) 三路合并缝合项与原预设最新开关/正文/变量后，执行单次干净保存
     const finalPayload = mergeStitchedDraftOntoLatestBase(
-      latestSavedBase,
+      latestBase,
       state.presetDraft
     );
 
@@ -8554,8 +9048,8 @@ async function commitPresetDraftSave({
     notifyToast(
       'success',
       saveMode === 'save_as'
-        ? `已先同步保存原预设「${prevBaseName}」，并另存为「${savedName}」`
-        : `已先同步保存「${savedName}」最新状态，并写入缝合条目`
+        ? `已保留原预设「${prevBaseName}」全部设置，并另存为「${savedName}」`
+        : `已保存「${savedName}」（原有条目开关与预设设置均完整保留）`
     );
     renderWorkbenchModal();
   } catch (err) {
@@ -11009,6 +11503,23 @@ async function initExtensionRuntime() {
     };
     evSource.on(evTypes.APP_READY, onReady);
     state.disposers.push(() => evSource.removeListener?.(evTypes.APP_READY, onReady));
+  }
+  const presetChangedEvt = evTypes.OAI_PRESET_CHANGED_AFTER || 'oai_preset_changed_after';
+  if (evSource?.on && presetChangedEvt) {
+    const onHostPresetChanged = () => {
+      if (state.modalOpen) return;
+      state.loadedHostPresets.clear();
+      if (!state.presetDraft?.dirty) {
+        const curActive = getActiveOpenAiPresetName();
+        if (curActive) {
+          state.presetTargetName = curActive;
+          state.presetNewNameDirty = false;
+        }
+        state.presetDraft = null;
+      }
+    };
+    evSource.on(presetChangedEvt, onHostPresetChanged);
+    state.disposers.push(() => evSource.removeListener?.(presetChangedEvt, onHostPresetChanged));
   }
 
   if (getSettings().autoCheckUpdate) {
