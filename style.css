@@ -329,6 +329,14 @@
   padding: 0 !important;
 }
 
+.st-ps-head-refresh-btn {
+  height: 28px !important;
+  padding: 0 9px !important;
+  font-size: 12px !important;
+  gap: 5px !important;
+  flex-shrink: 0;
+}
+
 .st-ps-update-bar {
   display: flex;
   align-items: center;
@@ -1975,6 +1983,14 @@ select.st-ps-select {
 
   .st-ps-header-right {
     flex-shrink: 0;
+    gap: 4px;
+  }
+
+  .st-ps-head-refresh-btn {
+    height: 27px !important;
+    padding: 0 7px !important;
+    font-size: 11.4px !important;
+    gap: 4px !important;
   }
 
   .st-ps-header-center {

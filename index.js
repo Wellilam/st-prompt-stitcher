@@ -6,7 +6,7 @@
 
 const MODULE_ID = 'st-prompt-stitcher';
 const EXTENSION_FOLDER = 'third-party/st-prompt-stitcher';
-const CURRENT_EXT_VERSION = '1.5.1';
+const CURRENT_EXT_VERSION = '1.5.2';
 const UPDATE_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 const SESSION_UPDATE_TS_KEY = 'st_ps_last_update_check_ts';
 const SESSION_HAS_UPDATE_KEY = 'st_ps_update_available_cache';
@@ -165,6 +165,7 @@ const state = {
 
   // 右侧目标世界书草稿与任意条目定位状态
   wbTargetName: '',
+  wbUserExplicitlyPickedBlank: false,
   wbDraft: null, // { baseName, data, uidOrder: number[], stagedMeta: Map<uid, { sourceName, sourceKind, name }>, dirty: boolean }
   wbAnchorTargetUid: '__BOTTOM__', // '__TOP__' | '__BOTTOM__' | number uid
   wbAnchorPos: 'after', // 'before' | 'after'
@@ -1137,6 +1138,7 @@ async function fetchHostWorldbookListFromApi({ force = false } = {}) {
       method: 'POST',
       headers: getRequestHeadersJson(),
       body: JSON.stringify({}),
+      cache: 'no-store',
     });
     if (resp.ok) {
       const data = await resp.json();
@@ -1161,6 +1163,29 @@ async function fetchHostWorldbookListFromApi({ force = false } = {}) {
   return refreshHostWorldbookNames();
 }
 
+/**
+ * 若用户在酒馆原生世界书面板刚新增/修改了条目但防抖尚未落盘（<1s），从 worldInfoCache 读取实时最新快照
+ */
+function tryReadUnflushedLiveWorldInfoCache(bookName) {
+  try {
+    const wiDrawer = document.getElementById('WorldInfo');
+    const isEditorVisible = wiDrawer && !wiDrawer.classList?.contains('closedDrawer');
+    if (!isEditorVisible) return null;
+    const curSel = document
+      .querySelector('#world_editor_select option:checked')
+      ?.textContent?.trim();
+    if (!curSel || curSel !== bookName) return null;
+    const cache = state.hostWorldInfoModule?.worldInfoCache;
+    if (cache?.has?.(bookName)) {
+      const cached = cache.get(bookName);
+      if (cached && typeof cached === 'object') {
+        return ensureValidWorldbookObject(cached);
+      }
+    }
+  } catch (_e) {}
+  return null;
+}
+
 async function readHostWorldbook(name, { forceRefresh = false } = {}) {
   const bookName = String(name || '')
     .trim()
@@ -1172,12 +1197,24 @@ async function readHostWorldbook(name, { forceRefresh = false } = {}) {
     return deepClone(state.loadedHostWorldbooks.get(bookName));
   }
 
-  // 1) 优先直接调用 POST /api/worldinfo/get（SillyTavern、Luker、TauriTavern 全部原生支持，且不会触发 Luker GET 缓存弹窗报错）
+  const pickFresherWithUnflushedCache = (diskNormalized) => {
+    const liveCacheNorm = tryReadUnflushedLiveWorldInfoCache(bookName);
+    if (!liveCacheNorm) return diskNormalized;
+    const cacheCount = Object.keys(liveCacheNorm.entries || {}).length;
+    const diskCount = Object.keys(diskNormalized.entries || {}).length;
+    if (cacheCount !== diskCount || JSON.stringify(liveCacheNorm) !== JSON.stringify(diskNormalized)) {
+      return liveCacheNorm;
+    }
+    return diskNormalized;
+  };
+
+  // 1) 优先直接调用 POST /api/worldinfo/get（加 cache: 'no-store' 杜绝 TRT / 移动端 WebView 缓存旧世界书）
   try {
     const resp = await fetch('/api/worldinfo/get', {
       method: 'POST',
       headers: getRequestHeadersJson(),
       body: JSON.stringify({ name: bookName }),
+      cache: 'no-store',
     });
     if (resp.ok) {
       const raw = await resp.json();
@@ -1186,7 +1223,9 @@ async function readHostWorldbook(name, { forceRefresh = false } = {}) {
           ? raw.value
           : raw;
       if (unwrapped && typeof unwrapped === 'object') {
-        const normalized = ensureValidWorldbookObject(unwrapped);
+        const normalized = pickFresherWithUnflushedCache(
+          ensureValidWorldbookObject(unwrapped)
+        );
         state.loadedHostWorldbooks.set(bookName, normalized);
         return deepClone(normalized);
       }
@@ -1197,6 +1236,9 @@ async function readHostWorldbook(name, { forceRefresh = false } = {}) {
   try {
     const ctx = getContext();
     if (typeof ctx.loadWorldInfo === 'function') {
+      if (forceRefresh) {
+        state.hostWorldInfoModule?.worldInfoCache?.delete?.(bookName);
+      }
       const loaded = await ctx.loadWorldInfo(bookName);
       if (loaded && typeof loaded === 'object') {
         const normalized = ensureValidWorldbookObject(loaded);
@@ -1214,7 +1256,7 @@ async function readHostWorldbook(name, { forceRefresh = false } = {}) {
     if (account) {
       const resp = await fetch(
         `/api/worldinfo/get?account=${encodeURIComponent(account)}&name=${encodeURIComponent(bookName)}`,
-        { headers: getRequestHeadersJson() }
+        { headers: getRequestHeadersJson(), cache: 'no-store' }
       );
       if (resp.ok) {
         const raw = await resp.json();
@@ -1230,6 +1272,11 @@ async function readHostWorldbook(name, { forceRefresh = false } = {}) {
       }
     }
   } catch (_e) {}
+
+  // 4) 离线测试环境兜底
+  if (state.loadedHostWorldbooks.has(bookName)) {
+    return deepClone(state.loadedHostWorldbooks.get(bookName));
+  }
 
   throw new Error(`读取世界书 "${bookName}" 失败`);
 }
@@ -3745,6 +3792,84 @@ function syncWbDraftOrdersFromUidOrder() {
   }
 }
 
+/**
+ * 当草稿含有未保存改动、同时用户又在酒馆/TRT 原生世界书页面新增或修改了条目时，
+ * 自动将外部新增条目、外部删除及外部未冲突改动三路同步进当前世界书草稿（遇暂存 UID 冲突自动重分配）。
+ */
+function reconcileWbDraftWithLiveHost() {
+  const draft = state.wbDraft;
+  const targetName = state.wbTargetName || '__NEW_BLANK__';
+  if (!draft || targetName === '__NEW_BLANK__' || draft.baseName !== targetName) return;
+  if (!state.loadedHostWorldbooks.has(targetName)) return;
+
+  const latest = ensureValidWorldbookObject(
+    deepClone(state.loadedHostWorldbooks.get(targetName) || { entries: {} })
+  );
+  const snapEntries = draft.baseSnapshot?.entries || {};
+  const liveEntries = latest.entries || {};
+  const draftEntries = draft.data?.entries || {};
+
+  // 1) 若暂存的新插入项 UID 恰好与宿主新加条目的 UID 撞号，先把暂存项顺移到新空闲 UID
+  const allUsedUids = new Set([
+    ...Object.values(liveEntries).map((e) => Number(e.uid)).filter(Number.isInteger),
+    ...Object.values(draftEntries).map((e) => Number(e.uid)).filter(Number.isInteger),
+  ]);
+  const allocFreeUid = () => {
+    let u = 0;
+    while (allUsedUids.has(u)) u += 1;
+    allUsedUids.add(u);
+    return u;
+  };
+
+  for (const [stagedUid, meta] of [...(draft.stagedMeta?.entries() || [])]) {
+    if (Object.hasOwn(liveEntries, String(stagedUid)) && !Object.hasOwn(snapEntries, String(stagedUid))) {
+      const stagedEntry = draftEntries[String(stagedUid)];
+      if (!stagedEntry) continue;
+      const freshUid = allocFreeUid();
+      const movedEntry = deepClone(stagedEntry);
+      movedEntry.uid = freshUid;
+      delete draftEntries[String(stagedUid)];
+      draftEntries[String(freshUid)] = movedEntry;
+      draft.stagedMeta.delete(stagedUid);
+      draft.stagedMeta.set(freshUid, meta);
+      draft.uidOrder = draft.uidOrder.map((u) => (u === stagedUid ? freshUid : u));
+    }
+  }
+
+  // 2) 移除宿主中已删除的原条目（排除暂存项）
+  for (const k of Object.keys(snapEntries)) {
+    const uidNum = Number(k);
+    if (!Object.hasOwn(liveEntries, k) && !draft.stagedMeta?.has(uidNum)) {
+      delete draftEntries[k];
+      draft.uidOrder = draft.uidOrder.filter((u) => u !== uidNum);
+    }
+  }
+
+  // 3) 同步宿主中未在缝合台改过的条目 + 并入宿主外部新增条目（例如从 8 条新增 5 条变为 13 条）
+  const liveSortedItems = extractWorldbookInspectItems(latest);
+  for (const item of liveSortedItems) {
+    const k = String(item.uid);
+    const liveE = liveEntries[k];
+    if (!liveE) continue;
+    if (!Object.hasOwn(snapEntries, k) && !Object.hasOwn(draftEntries, k)) {
+      draftEntries[k] = deepClone(liveE);
+      if (!draft.uidOrder.includes(item.uid)) {
+        draft.uidOrder.push(item.uid);
+      }
+    } else if (
+      Object.hasOwn(snapEntries, k) &&
+      Object.hasOwn(draftEntries, k) &&
+      !draft.stagedMeta?.has(item.uid) &&
+      JSON.stringify(draftEntries[k]) === JSON.stringify(snapEntries[k])
+    ) {
+      draftEntries[k] = deepClone(liveE);
+    }
+  }
+
+  draft.baseSnapshot = deepClone(latest);
+  draft.hydrated = true;
+}
+
 function resetWbDraftFromHost(force = false) {
   const targetName = state.wbTargetName || '__NEW_BLANK__';
   const isLoadedInHostMap =
@@ -3767,6 +3892,7 @@ function resetWbDraftFromHost(force = false) {
 
   state.wbDraft = {
     baseName: targetName,
+    baseSnapshot: deepClone(normalized),
     data: normalized,
     uidOrder,
     stagedMeta: new Map(),
@@ -4778,9 +4904,12 @@ function syncDefaultSelections() {
     }
   }
 
-  // 3) 右侧目标世界书：若酒馆内有已安装的世界书，默认选中第一本，方便直接「酒馆内俩世界书互缝」
+  // 3) 右侧目标世界书：若酒馆内有已安装的世界书，默认选中第一本（即使首次异步拉列表前曾暂落为 __NEW_BLANK__，拉到列表后也自动选上第一本）
   if (
     !state.wbTargetName ||
+    (state.wbTargetName === '__NEW_BLANK__' &&
+      !state.wbUserExplicitlyPickedBlank &&
+      state.hostWorldbookNames.length > 0) ||
     (state.wbTargetName !== '__NEW_BLANK__' &&
       !state.hostWorldbookNames.includes(state.wbTargetName))
   ) {
@@ -4852,9 +4981,9 @@ function getActiveWorldbookSourceTitle() {
   return state.wbSourceKey || '';
 }
 
-async function ensureActiveResourcesHydrated() {
+async function ensureActiveResourcesHydrated({ forceRefreshWorldbooks = false } = {}) {
   syncLiveActivePresetFromHostPanel();
-  await fetchHostWorldbookListFromApi();
+  await fetchHostWorldbookListFromApi({ force: forceRefreshWorldbooks });
   syncDefaultSelections();
 
   const tasks = [];
@@ -4867,10 +4996,10 @@ async function ensureActiveResourcesHydrated() {
   if (
     state.wbSourceType === 'host' &&
     state.wbSourceKey &&
-    !state.loadedHostWorldbooks.has(state.wbSourceKey)
+    (forceRefreshWorldbooks || !state.loadedHostWorldbooks.has(state.wbSourceKey))
   ) {
     tasks.push(
-      readHostWorldbook(state.wbSourceKey).catch((e) => {
+      readHostWorldbook(state.wbSourceKey, { forceRefresh: forceRefreshWorldbooks }).catch((e) => {
         console.warn(`[${MODULE_ID}] 加载源世界书 "${state.wbSourceKey}" 失败:`, e);
       })
     );
@@ -4878,10 +5007,10 @@ async function ensureActiveResourcesHydrated() {
   if (
     state.wbTargetName &&
     state.wbTargetName !== '__NEW_BLANK__' &&
-    !state.loadedHostWorldbooks.has(state.wbTargetName)
+    (forceRefreshWorldbooks || !state.loadedHostWorldbooks.has(state.wbTargetName))
   ) {
     tasks.push(
-      readHostWorldbook(state.wbTargetName).catch((e) => {
+      readHostWorldbook(state.wbTargetName, { forceRefresh: forceRefreshWorldbooks }).catch((e) => {
         console.warn(`[${MODULE_ID}] 加载目标世界书 "${state.wbTargetName}" 失败:`, e);
       })
     );
@@ -5298,8 +5427,9 @@ function renderResourcePickerPopoverHtml() {
             ${isSource ? '选择来源 A' : '选择目标 B'}
           </span>
           <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
-            <button type="button" class="st-ps-icon-act" data-action="refresh-host-lists" title="刷新酒馆预设与世界书列表">
+            <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="refresh-host-lists" title="重新从酒馆同步最新预设与世界书条目">
               <i class="fa-solid fa-rotate"></i>
+              <span>刷新</span>
             </button>
             <button type="button" class="st-ps-icon-act" data-action="close-resource-picker" title="关闭">
               <i class="fa-solid fa-xmark"></i>
@@ -5385,7 +5515,7 @@ async function applyPickedResourceValue(side, val) {
       applySourceTargetDomainPair('worldbook', curTgtDomain);
     }
     state.pickerOpenFor = '';
-    await ensureActiveResourcesHydrated();
+    await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: true });
     renderWorkbenchModal();
     return;
   }
@@ -5399,17 +5529,18 @@ async function applyPickedResourceValue(side, val) {
       state.manageSelectedPresetIds.clear();
       applySourceTargetDomainPair(curSrcDomain, 'preset');
       state.pickerOpenFor = '';
-      await ensureActiveResourcesHydrated();
+      await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: true });
       resetPresetDraftFromHost(true);
     } else if (raw.startsWith('wb_target::')) {
       state.wbTargetName = raw.slice('wb_target::'.length);
+      state.wbUserExplicitlyPickedBlank = state.wbTargetName === '__NEW_BLANK__';
       state.wbNewNameDirty = false;
       state.manageDomain = 'worldbook';
       state.manageSelectedWbUids.clear();
       if (state.wbTargetName === '__NEW_BLANK__') state.wbSaveMode = 'save_as';
       applySourceTargetDomainPair(curSrcDomain, 'worldbook');
       state.pickerOpenFor = '';
-      await ensureActiveResourcesHydrated();
+      await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: true });
       resetWbDraftFromHost(true);
     }
     renderWorkbenchModal();
@@ -8099,8 +8230,9 @@ function renderWorkbenchModal() {
           </div>
 
           <div class="st-ps-header-right">
-            <button type="button" class="menu_button interactable st-ps-head-icon st-ps-desktop-only-inline" data-action="refresh-host-lists" title="重新加载列表">
+            <button type="button" class="menu_button interactable st-ps-head-refresh-btn" data-action="refresh-host-lists" title="从酒馆重新同步最新预设与世界书条目">
               <i class="fa-solid fa-rotate"></i>
+              <span>刷新</span>
             </button>
             <button type="button" class="menu_button interactable st-ps-head-icon" data-action="close-workbench" title="关闭">
               <i class="fa-solid fa-xmark"></i>
@@ -8217,7 +8349,7 @@ async function openWorkbenchModal(initialMode = null) {
   }
   renderWorkbenchModal();
 
-  await ensureActiveResourcesHydrated();
+  await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: true });
   if (!state.presetDraft?.dirty) {
     resetPresetDraftFromHost(true);
   } else {
@@ -8226,7 +8358,7 @@ async function openWorkbenchModal(initialMode = null) {
   if (!state.wbDraft?.dirty) {
     resetWbDraftFromHost(true);
   } else {
-    resetWbDraftFromHost(false);
+    reconcileWbDraftWithLiveHost();
   }
   renderWorkbenchModal();
 }
@@ -9086,6 +9218,14 @@ async function commitWbDraftSave({
     ? sanitizeFileStem(state.wbNewName, '缝合世界书')
     : state.wbTargetName;
 
+  // 保存前先拉取宿主该世界书的最新条目并与当前草稿三路对齐，防止把用户在酒馆/TRT 原生世界书页面刚加的新条目覆盖丢失
+  if (!isBlankBase && state.wbTargetName) {
+    try {
+      await readHostWorldbook(state.wbTargetName, { forceRefresh: true });
+      reconcileWbDraftWithLiveHost();
+    } catch (_e) {}
+  }
+
   syncWbDraftDisplayIndexFromUidOrder();
   const finalWorld = ensureValidWorldbookObject(deepClone(state.wbDraft.data));
 
@@ -9582,7 +9722,11 @@ function bindModalDelegatedEvents(modal) {
         const settings = getSettings();
         settings.lastWorkspaceView = nextView;
         saveSettings();
-        await ensureActiveResourcesHydrated();
+        await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: true });
+        if (!state.presetDraft?.dirty) resetPresetDraftFromHost(true);
+        else reconcilePresetDraftWithLiveHost();
+        if (!state.wbDraft?.dirty) resetWbDraftFromHost(true);
+        else reconcileWbDraftWithLiveHost();
         renderWorkbenchModal();
       }
       return;
@@ -9592,7 +9736,14 @@ function bindModalDelegatedEvents(modal) {
         actionEl.getAttribute('data-domain') === 'worldbook' ? 'worldbook' : 'preset';
       if (state.manageDomain !== dom) {
         state.manageDomain = dom;
-        await ensureActiveResourcesHydrated();
+        await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: true });
+        if (dom === 'preset') {
+          if (!state.presetDraft?.dirty) resetPresetDraftFromHost(true);
+          else reconcilePresetDraftWithLiveHost();
+        } else {
+          if (!state.wbDraft?.dirty) resetWbDraftFromHost(true);
+          else reconcileWbDraftWithLiveHost();
+        }
         renderWorkbenchModal();
       }
       return;
@@ -10005,16 +10156,37 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (action === 'refresh-host-lists') {
-      state.loadedHostPresets.clear();
+      if (getOpenAiPresetManager()) {
+        state.loadedHostPresets.clear();
+      }
       state.loadedHostWorldbooks.clear();
       state.hasFetchedWorldbookListFromApi = false;
+      if (state.wbSourceType === 'host' && state.wbSourceKey) {
+        state.hostWorldInfoModule?.worldInfoCache?.delete?.(state.wbSourceKey);
+      }
+      if (state.wbTargetName && state.wbTargetName !== '__NEW_BLANK__') {
+        state.hostWorldInfoModule?.worldInfoCache?.delete?.(state.wbTargetName);
+      }
       refreshHostPresetNames();
-      await fetchHostWorldbookListFromApi({ force: true });
-      await ensureActiveResourcesHydrated();
-      resetPresetDraftFromHost(true);
-      resetWbDraftFromHost(true);
+      await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: true });
+      if (!state.presetDraft?.dirty) {
+        resetPresetDraftFromHost(true);
+      } else {
+        reconcilePresetDraftWithLiveHost();
+      }
+      if (!state.wbDraft?.dirty) {
+        resetWbDraftFromHost(true);
+      } else {
+        reconcileWbDraftWithLiveHost();
+      }
       renderWorkbenchModal();
-      notifyToast('success', '列表已刷新');
+
+      if (!isUsingPresetTarget() && state.wbDraft && state.wbTargetName !== '__NEW_BLANK__') {
+        const wbCount = Object.keys(state.wbDraft.data?.entries || {}).length;
+        notifyToast('success', `已同步最新数据（当前世界书「${state.wbTargetName}」共 ${wbCount} 条）`);
+      } else {
+        notifyToast('success', '已重新同步最新预设与世界书条目');
+      }
       return;
     }
     if (action === 'open-external-json') {
@@ -11520,6 +11692,33 @@ async function initExtensionRuntime() {
     };
     evSource.on(presetChangedEvt, onHostPresetChanged);
     state.disposers.push(() => evSource.removeListener?.(presetChangedEvt, onHostPresetChanged));
+  }
+
+  const worldUpdatedEvt = evTypes.WORLDINFO_UPDATED || 'worldinfo_updated';
+  if (evSource?.on && worldUpdatedEvt) {
+    const onHostWorldInfoUpdated = (updatedName, updatedData) => {
+      const clean = String(updatedName || '')
+        .trim()
+        .replace(/\.json$/i, '');
+      if (!clean) return;
+      if (updatedData && typeof updatedData === 'object') {
+        state.loadedHostWorldbooks.set(clean, ensureValidWorldbookObject(deepClone(updatedData)));
+      } else {
+        state.loadedHostWorldbooks.delete(clean);
+      }
+      if (state.wbDraft && state.wbDraft.baseName === clean) {
+        if (!state.wbDraft.dirty) {
+          resetWbDraftFromHost(true);
+        } else {
+          reconcileWbDraftWithLiveHost();
+        }
+      }
+      if (state.modalOpen) {
+        renderWorkbenchModal();
+      }
+    };
+    evSource.on(worldUpdatedEvt, onHostWorldInfoUpdated);
+    state.disposers.push(() => evSource.removeListener?.(worldUpdatedEvt, onHostWorldInfoUpdated));
   }
 
   if (getSettings().autoCheckUpdate) {
